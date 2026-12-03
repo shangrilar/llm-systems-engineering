@@ -6,33 +6,31 @@ description: "Follow a small RGB image through patch projection, positional info
 date: 2026-11-23
 ---
 
-Text models turn tokens into vectors and then process them with attention and FFNs. Images can also be represented as a sequence of vectors and processed with similar operations. Their starting point, however, is an **array of pixels with color values at spatial positions**, not integer token IDs.
+Text models look up discrete token IDs in an embedding table and process them with Attention and FFNs. Images, by contrast, start as continuous pixel arrays on a 2D spatial grid, requiring patchification, linear projection, positional encoding, and bidirectional contextualization before a Transformer can process them as a vector sequence.
 
-This article follows a small RGB image as it becomes patch vectors, receives positional information, and exchanges information between patches in a Transformer. We then distinguish what the model is trained to predict and whether the learned representation is summarized as one vector or kept at multiple positions. We use the [Vision Transformer (ViT)](https://arxiv.org/html/2010.11929v2#S3.SS1) as the main example; the image size and vector values are for teaching.
+Modern native multimodal models—including our reference models **Qwen3.5-9B** and **Inkling 2 Mini**—integrate [Vision Transformer (ViT)](https://arxiv.org/html/2010.11929v2#S3.SS1)-style vision encoders to turn images into visual token sequences. Below we trace how a pixel array becomes a contextualized sequence of visual vectors, along with its training objectives and output forms.
 
 ## Pixels and color channels
 
-The image in Figure 1 is an RGB array with height 4 and width 4. Each small square is one pixel, and each pixel contains three numbers: red R, green G, and blue B. That gives 4 × 4 = 16 pixels and 16 × 3 = 48 numbers.
+The 4×4 RGB image in Figure 1 holds three channel values—red (R), green (G), and blue (B)—at each pixel, totaling 4 × 4 = 16 pixels and 48 numbers.
 
 <a href="/images/model-advanced-vision-encoder/en/01-pixels-and-channels.png?v=c1a916ee6a13" id="figure-1"><picture><source width="720" height="3168" media="(max-width: 600px)" srcSet="/images/model-advanced-vision-encoder/en/01-pixels-and-channels-mobile.png?v=9fd7f0521fe8" /><img width="2400" height="2608" src="/images/model-advanced-vision-encoder/en/01-pixels-and-channels.png?v=c1a916ee6a13" alt="Each pixel in a 4×4 image has three RGB numbers. Its 16 pixels contain 48 numbers for the vision encoder input." loading="lazy" /></picture></a>
 
-The enlarged red pixel is [1,0,0]. We set R to 1 and G and B to 0. The values from 0 to 1 make the colors easy to read; actual model inputs follow specified preprocessing such as resizing and normalization.
-
-A, B, C, and D name the four regions we will follow. In the next section, we group each region's 2×2 pixels into one patch. The connector and language model at the top of the figure are covered in the next article.
+The enlarged red pixel is [1,0,0]; actual model inputs undergo resizing and channel normalization. Regions A, B, C, and D mark the four 2×2 patches grouped in the next section.
 
 ## From patches to input vectors
 
-Instead of processing every pixel as a separate position, we can group a small rectangular region into one input vector. Figure 2 divides the same 4×4 image into four nonoverlapping 2×2 patches.
+Treating every pixel as an individual token makes sequence length grow with image resolution (H×W) and Attention compute grow quadratically. Grouping P×P pixels into a single patch reduces token count by a factor of <math><msup><mi>P</mi><mn>2</mn></msup></math>; Figure 2 partitions the 4×4 image into four nonoverlapping 2×2 patches.
 
 <a href="/images/model-advanced-vision-encoder/en/02-patch-projection.png?v=332a28ad8524" id="figure-2"><picture><source width="720" height="4292" media="(max-width: 600px)" srcSet="/images/model-advanced-vision-encoder/en/02-patch-projection-mobile.png?v=9925adad995e" /><img width="2400" height="3540" src="/images/model-advanced-vision-encoder/en/02-patch-projection.png?v=332a28ad8524" alt="The four pixels of a 2×2 patch are flattened in RGB order into a 12-component vector, then a shared projection produces a 4-component vector." loading="lazy" /></picture></a>
 
-Patch A contains four pixels. Read them in top-left, top-right, bottom-left, bottom-right order, and read R, G, B within each pixel. Four pixels × three channels make a 12-component vector x for one patch. All four pixels in A are red, so its vector contains [1,0,0] four times. The four rows in the figure display **one vector split into groups**.
+Flattening the four pixels of patch A in row-major, RGB order yields a 4 × 3 = 12-component vector x. Because all four pixels in A are red, [1,0,0] repeats four times; the four rows in Figure 2 display **one 12-component vector** wrapped for readability.
 
-Multiplying column vector x[12] by <math><msub><mi>W</mi><mtext>patch</mtext></msub></math>[4×12] produces four components. All four patches use the same projection weights. The 2×2 patch size determines which pixels form a group, while output dimension 4 determines the width of the vector representing that group. These are separate settings.
+Multiplying column vector x[12] by the shared projection matrix <math><msub><mi>W</mi><mtext>patch</mtext></msub></math>[4×12] produces a 4-component vector. Patch size (2×2) sets the spatial grouping, while output dimension (4) independently sets the embedding width.
 
-We chose W specially so the calculation can be done by hand. The first three outputs are the patch means of R, G, and B; the fourth is the mean of all 12 values. For A, the R mean is (1+1+1+1)/4=1, while the G and B means are 0. The overall mean is 4/12=1/3, giving [1,0,0,1/3]. Likewise, green B gives [0,1,0,1/3], blue C gives [0,0,1,1/3], and white D gives [1,1,1,1].
+In Figure 2, <math><msub><mi>W</mi><mtext>patch</mtext></msub></math> outputs the patch means of R, G, and B in the first three components and the mean of all 12 values in the fourth. Thus red A projects to [1,0,0,1/3], green B to [0,1,0,1/3], blue C to [0,0,1,1/3], and white D to [1,1,1,1].
 
-Actual weights learn combinations of pixel values useful for the training objective. Unlike text, which looks up an embedding-table row using an integer ID, this path projects pixel numbers into four continuous vectors.
+Trained weights learn local pixel combinations useful for the training objective, producing continuous initial vectors via linear projection rather than discrete embedding-table lookup.
 
 ## Conveying spatial position
 
@@ -46,7 +44,7 @@ The position vector must have the same width as the patch vector for componentwi
 
 Even if the display order below changes to A, C, B, D, the patches must retain their original position vectors <math><msub><mi>p</mi><mtext>0</mtext></msub></math>, <math><msub><mi>p</mi><mtext>2</mtext></msub></math>, <math><msub><mi>p</mi><mtext>1</mtext></msub></math>, and <math><msub><mi>p</mi><mtext>3</mtext></msub></math>, respectively. Model inputs follow a defined flattening and positional convention together.
 
-This example shows addition, but alternatives such as [visual RoPE](https://arxiv.org/abs/2403.13298) incorporate position inside attention. The figure also omits a separate class token and its position to focus on the four patches.
+While Figure 3 illustrates additive position embeddings, alternatives such as [2D visual RoPE](https://arxiv.org/abs/2403.13298) encode relative spatial coordinates directly inside Attention. A separate class token is omitted here to focus on the four patches.
 
 ## Exchanging information between patches
 
@@ -58,13 +56,13 @@ Each block makes Q, K, and V from its normalized input. A's Query scores the Key
 
 An output projection and residual follow, and the FFN transforms each position's representation. The four rows remain while their values change. Normalization and residual follow the representation-update path covered in [an earlier article](/en/posts/residual-and-rmsnorm/).
 
-The important difference is which positions can be read. Full self-attention in a basic ViT can see all image patches in both directions. Since the image is already available as input, reading a patch in the bottom-right is not the same as seeing a future target token. This differs from the causal mask of a generative language model. Not every vision model uses full attention; some restrict the readable range with windows, for example.
+Unlike the causal mask in generative language models, full self-Attention in a standard ViT attends bidirectionally across all patches because the entire image is available at input time. For high-resolution images, architectures frequently restrict attention scope with window Attention to bound compute.
 
 The final Z[4×<math><msub><mi>d</mi><mtext>v</mtext></msub></math>] after the entire encoder corresponds to the four patch positions. <math><msub><mi>z</mi><mtext>A</mtext></msub></math> reflects both A's content and information read from other patches.
 
 ## Learning objectives for visual representations
 
-So far, we have examined the structure. To learn useful visual representations, the model needs a loss that specifies what it should do well. **ViT names a structure, not one fixed learning objective.** Figure 5 gives examples of different objectives.
+Learning useful visual representations requires a loss aligned with the downstream task. **ViT names an architecture whose training objective can be chosen or combined freely.** Figure 5 compares four representative objectives.
 
 <a href="/images/model-advanced-vision-encoder/en/05-learning-objectives.png?v=5f9987dd0140" id="figure-5"><picture><source width="720" height="3636" media="(max-width: 600px)" srcSet="/images/model-advanced-vision-encoder/en/05-learning-objectives-mobile.png?v=76354f186c4c" /><img width="2400" height="3012" src="/images/model-advanced-vision-encoder/en/05-learning-objectives.png?v=5f9987dd0140" alt="A vision encoder can learn from different targets: correct image–text pairs, the next text token, an image class, or masked pixels." loading="lazy" /></picture></a>
 
@@ -72,7 +70,7 @@ Panel A's [CLIP-style image–text alignment](https://arxiv.org/abs/2103.00020) 
 
 Here, the text encoder turns descriptions into comparison vectors. Its role differs from an LLM that generates an answer one token at a time. Image-level errors can also train patch representations through the encoder.
 
-Panel B predicts the next text token from an image and preceding text. The connection between the vision encoder and language model can be trained so the image provides information needed to answer a question. If the encoder is included among updated modules, this prediction error also trains visual representations. We will follow the exact gradient path in the next article.
+Panel B predicts the next text token given an image and preceding text. This objective trains the connector so the image supplies information needed for the response, and when the vision encoder is unfrozen, the same loss updates visual representations as well. The exact gradient path is detailed in [Connecting Vision to Language Models](/en/posts/model-advanced-vision-language/).
 
 Other possibilities include classification against an image's class label and [MAE-style reconstruction of pixels in masked patches](https://arxiv.org/abs/2111.06377). These objectives can be selected or combined according to the data and representations needed.
 
@@ -82,10 +80,8 @@ If training uses one target for an entire image, must the output also be one vec
 
 <a href="/images/model-advanced-vision-encoder/en/06-output-representations.png?v=4871561848f8" id="figure-6"><picture><source width="720" height="3048" media="(max-width: 600px)" srcSet="/images/model-advanced-vision-encoder/en/06-output-representations-mobile.png?v=26320b7b57c4" /><img width="2400" height="2484" src="/images/model-advanced-vision-encoder/en/06-output-representations.png?v=4871561848f8" alt="An image can be summarized by selecting the output of a CLS token processed from the input or by pooling patch outputs. A VLM may instead receive hidden states at multiple patch positions." loading="lazy" /></picture></a>
 
-A vector representing the whole image is useful for classification or image–text comparison. One method is **selecting the CLS token's output**. CLS is a separate token processed alongside patches from the input, gathering image information across multiple layers. It is not an operation that suddenly combines patches after the encoder has finished.
+A single image-level vector suits classification or image–text retrieval. **Selecting the CLS token's output** uses a dedicated token introduced at the input that aggregates global image information through Attention across layers.
 
-Pooling instead aggregates multiple vectors, for example by averaging patch outputs. It begins from a different representation than selecting the CLS output.
+Pooling instead aggregates the encoder's multiple patch outputs—for example by averaging—into a single summary vector.
 
-For a VLM connection, we can also keep multiple patch rows to convey spatial information. The chosen output layer and whether CLS is included depend on the model. The earlier figures omitted CLS to focus on the patch path.
-
-We have now reached a learned vector sequence with spatial information, starting from a pixel array. Next, we will adjust that sequence's count and width and place it alongside text vectors in a language model.
+For VLM integration, keeping multiple patch rows preserves fine-grained spatial detail, though thousands of patches from high-resolution images sharply increase the language model's prefill compute and KV cache footprint. Compressing and aligning this visual sequence alongside text tokens is the subject of [Connecting Vision to Language Models](/en/posts/model-advanced-vision-language/).

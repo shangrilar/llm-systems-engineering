@@ -11,19 +11,19 @@ import AnnotPart from '../../components/AnnotPart.astro';
 
 긴 문맥 추론에서 중요한 비용 중 하나는 **KV 캐시**입니다. 새 토큰을 생성할 때마다 이전 위치의 Key와 Value를 다시 계산하지 않으려고 저장해 두는 값입니다. [KV 캐시 글](/posts/inference-kv-cache/)에서 본 것처럼, 이 저장량은 문맥 길이에 비례해 늘고, 동시에 처리하는 요청 수만큼 곱해집니다. 그래서 토큰 하나가 늘 때 캐시가 얼마나 늘어나는지가 긴 문맥 추론의 비용을 크게 좌우합니다.
 
-DeepSeek은 V2부터 V4.1까지 attention 구조를 여러 번 바꿨습니다. 이 글은 그 변화를 **토큰당 KV 캐시**라는 하나의 숫자로 따라갑니다. V2 모델과 크기가 같고 Key와 Value를 모두 저장하는 가상의 MHA 모델은 토큰당 약 3.9 MB를 사용합니다. V4.1-Flash는 토큰당 890 B를 사용합니다(긴 문맥에서 토큰마다 늘어나는 양이며, 최근 위치를 따로 보관하는 local KV는 별도입니다). 약 4,400분의 1입니다.
+DeepSeek은 V2부터 V4.1까지 Attention 구조를 여러 번 바꿨습니다. 이 글은 그 변화를 **토큰당 KV 캐시**라는 하나의 숫자로 따라갑니다. V2 모델과 크기가 같고 Key와 Value를 모두 저장하는 가상의 MHA 모델은 토큰당 약 3.9 MB를 사용합니다. V4.1-Flash는 토큰당 890 B를 사용합니다(긴 문맥에서 토큰마다 늘어나는 양이며, 최근 위치를 따로 보관하는 local KV는 별도입니다). 약 4,400분의 1입니다.
 
-이 차이는 한 번에 생긴 것이 아닙니다. 토큰당 캐시는 대략 네 요소로 나눠 볼 수 있습니다.
+토큰당 캐시는 대략 네 요소로 나눠 볼 수 있으며, 세대마다 서로 다른 요소를 줄여 이 차이를 만들었습니다.
 
 ```text
 토큰당 KV 캐시 ≈ 저장 벡터의 폭(차원) × 저장하는 층 수 × 원소당 bytes ÷ 압축 비율(토큰 몇 개의 KV를 하나로 합쳐 저장하는가)
 ```
 
-V2의 MLA는 **저장 벡터의 폭**을 줄였습니다. V3.2의 DSA는 저장량 대신 **읽는 위치**를 줄였습니다. V4의 CSA·HCA는 **토큰 방향으로 압축**해 여러 토큰의 KV를 하나로 합쳐 저장했고, V4.1의 CSA2는 층끼리 KV를 나눠 써서 **문맥 전체의 KV를 저장하는 층 수**를 줄였습니다. 그 사이 원소당 bytes도 BF16(2 B)에서 FP8(1 B), FP4(0.5 B)로 내려갔습니다. 아래에서는 세대마다 무엇이 바뀌었는지 그림으로 확인하고, 그 숫자를 직접 계산해 보겠습니다.
+V2의 MLA는 **저장 벡터의 폭**을 줄였습니다. V3.2의 DSA는 저장량 대신 **읽는 위치**를 줄였습니다. V4의 CSA·HCA는 **토큰 방향으로 압축**해 여러 토큰의 KV를 하나로 합쳐 저장했고, V4.1의 CSA2는 층끼리 KV를 나눠 써서 **문맥 전체의 KV를 저장하는 층 수**를 줄였습니다. 그 사이 원소당 bytes도 BF16(2 B)에서 FP8(1 B), FP4(0.5 B)로 내려갔습니다.
 
 ## 토큰당 KV 캐시 한눈에 보기
 
-먼저 다섯 모델의 숫자를 한 그림에 놓겠습니다. 막대는 모두 **로그 눈금**입니다. 한 칸이 10배이므로 막대 길이의 차이를 비율로 읽으면 안 됩니다. 막대 끝의 숫자와 "MHA의 약 1/N"을 함께 보면 됩니다.
+다섯 모델의 숫자를 한 그림에 놓으면 다음과 같습니다. 막대는 모두 **로그 눈금**이며 한 칸이 10배이므로, 막대 끝의 숫자와 "MHA의 약 1/N"을 함께 읽습니다.
 
 <Annot fig="deepseek-kv-cache/00-kv-per-token" n={1} layout="cols" textHead>
 <AnnotPart fig="deepseek-kv-cache/00-kv-per-token" panels="1">
@@ -40,7 +40,7 @@ V2의 MLA는 **저장 벡터의 폭**을 줄였습니다. V3.2의 DSA는 저장�
 
 각 막대 아래에 형식과 bytes를 적었습니다. 형식 줄의 bytes는 한 층에 저장하는 항목 하나의 크기이고, 굵은 숫자는 이를 층 수와 압축 비율로 합한 토큰당 값입니다. 그 계산 방식은 각 버전을 다루는 섹션에서 확인할 수 있습니다. 형식 줄의 scale은 낮은 정밀도로 저장한 값을 원래 크기로 되돌리는 배율입니다.
 
-몇 가지가 눈에 띕니다. 왼쪽 저장량에서 V3.2는 V2보다 작지만, 이것은 FP8 저장 덕분입니다. 정밀도를 같게 맞추면 V3.2가 오히려 더 큽니다. 위치를 고르는 데 쓰는 검색용 key를 추가로 저장하기 때문입니다. V4에서 크기가 한 자릿수 이상 줄고, V4.1에서 890 B에 도달합니다. V4와 V4.1 아래에는 주황색으로 "별도: local KV (SWA, 최근 128위치)"가 붙어 있습니다. 최근 128위치만 따로 보관하는 KV입니다. 글을 끝까지 읽으면 이 값들이 왜 이렇게 나오는지 알 수 있습니다.
+몇 가지가 눈에 띕니다. 왼쪽 저장량에서 V3.2는 V2보다 작지만, 이것은 FP8 저장 덕분입니다. 정밀도를 같게 맞추면 V3.2가 오히려 더 큽니다. 위치를 고르는 데 쓰는 검색용 key를 추가로 저장하기 때문입니다. V4에서 크기가 한 자릿수 이상 줄고, V4.1에서 890 B에 도달합니다. V4와 V4.1 아래에는 주황색으로 "별도: local KV (SWA, 최근 128위치)"가 붙어 있습니다. 최근 128위치만 따로 보관하는 KV입니다.
 
 <details>
 <summary>더 알아보기: 이 글에서 "토큰당 KV 캐시"를 세는 방법</summary>
@@ -50,13 +50,13 @@ V2의 MLA는 **저장 벡터의 폭**을 줄였습니다. V3.2의 DSA는 저장�
 - **검색용 key(indexer key)를 포함합니다.** V3.2 이후 모델은 읽을 위치를 고르기 위한 작은 key를 따로 저장합니다. 이것도 문맥에 비례해 쌓이므로 함께 셉니다.
 - **최근 위치만 보관하는 local KV 캐시는 따로 적습니다.** 최근 128위치가 찬 뒤에는 더 늘지 않기 때문에 토큰당 증가량에 넣지 않았습니다. 그림의 local KV 값은 최근 128위치에 해당하는 데이터 크기이며, 압축 중간 상태는 제외했습니다.
 - **GPU 실측값이 아니라 모델 설정과 캐시 형식으로 계산한 값입니다.**
-- **가상 MHA**는 V2와 같은 크기(60층, head 128개, head당 128차원)로 모든 head의 Key와 Value를 저장한다고 가정한 기준입니다. 실제로 존재하는 모델이 아니며, 같은 성능을 내는 MHA 모델이라는 뜻도 아닙니다.
+- **가상 MHA**는 V2와 같은 크기(60층, head 128개, head당 128차원)로 모든 head의 Key와 Value를 저장한다고 가정한 기준입니다. 실존 모델이 아니라 규모 비교를 위해 설정한 계산 기준입니다.
 
 </details>
 
 ## 기준점: 모든 head의 Key와 Value를 저장하는 MHA
 
-출발점은 [기본 attention](/posts/core-attention/)입니다. MHA에서는 층마다 head별 Key와 Value를 만들고, 그 둘을 모두 캐시에 저장합니다. V2의 숫자를 넣으면 토큰 하나를 저장할 때 다음과 같습니다.
+출발점은 [기본 Attention](/posts/core-attention/)입니다. MHA에서는 층마다 head별 Key와 Value를 만들고, 그 둘을 모두 캐시에 저장합니다. V2의 숫자를 넣으면 토큰 하나를 저장할 때 다음과 같습니다.
 
 ```text
 가상 MHA: 60층 × 128 head × (Key 128 + Value 128) × 2 B(BF16) = 3,932,160 B ≈ 3.9 MB
@@ -66,7 +66,7 @@ V2의 MLA는 **저장 벡터의 폭**을 줄였습니다. V3.2의 DSA는 저장�
 
 ## DeepSeek-V2
 
-V2는 **MLA**(Multi-head Latent Attention)로 **저장 벡터의 폭**을 줄였습니다. head별 Key와 Value 대신, 이를 만들 수 있는 작은 공통 벡터(latent)와 위치용 Key를 저장합니다. MHA의 Key와 Value를 압축했다가 복원하는 것이 아니라, 처음부터 latent에서 Key와 Value를 만드는 구조로 학습한 모델입니다. 아래에서는 무엇을 저장하는지, head별 Key와 Value를 펼치지 않고(캐시에서 다시 만들어 내지 않고) attention을 계산하는 방법을 본 뒤 토큰당 저장량을 계산합니다. 그림 2는 MLA의 효과를 보여 줍니다.
+V2는 **MLA**(Multi-head Latent Attention)로 **저장 벡터의 폭**을 줄였습니다. head별 Key와 Value 대신, 이를 만들 수 있는 작은 공통 벡터(latent)와 위치용 Key를 저장합니다. 처음부터 latent에서 Key와 Value를 만드는 구조로 학습하므로, MHA의 Key와 Value를 사후 압축·복원하는 방식과 다릅니다. 그림 2는 MLA의 효과를 보여 줍니다.
 
 <Annot fig="deepseek-kv-cache/01-guide-v2" n={2} layout="cols" textHead>
 <AnnotPart fig="deepseek-kv-cache/01-guide-v2" panels="1">
@@ -130,7 +130,7 @@ RoPE는 벡터의 차원을 둘씩 짝지어, 위치에 비례하는 각도만�
 
 ### 내용 점수와 위치 점수
 
-그림 4는 한 head의 attention 계산을 두 줄로 나눠 그렸습니다. 위 줄은 점수에서 확률까지, 아래 줄은 확률로 Value를 가중합해 출력을 만들기까지입니다.
+그림 4는 한 head의 Attention 계산을 두 줄로 나눠 그렸습니다. 위 줄은 점수에서 확률까지, 아래 줄은 확률로 Value를 가중합해 출력을 만들기까지입니다.
 
 <Annot fig="mla-flow/02-attention" n={4} layout="stack" textHead>
 <AnnotPart fig="mla-flow/02-attention" panels="1">
@@ -175,7 +175,7 @@ RoPE는 벡터의 차원을 둘씩 짝지어, 위치에 비례하는 각도만�
 
 **위치 성분을 따로 두는 이유.** 흡수는 Q̂<sub>h</sub> 하나를 만들어 모든 위치의 C<sup>KV</sup>와 곱하는 방식이라, Query와 C<sup>KV</sup> 사이에 위치마다 달라지는 것이 없어야 합니다. C<sup>KV</sup>에서 만든 내용 Key에 RoPE를 적용하면, 그림과 같은 행벡터 표기로 위치 s의 점수가 q R(t − s) (W<sup>UK</sup><sub>h</sub>)<sup>T</sup> c<sub>s</sub><sup>T</sup> 꼴이 됩니다(c<sub>s</sub>는 위치 s의 C<sup>KV</sup>). 위치마다 다른 R(t − s)가 사이에 끼므로 Q̂<sub>h</sub>를 하나로 만들 수 없습니다. 그래서 MLA는 위치 정보를 RoPE를 적용한 작은 K<sup>R</sup>에만 넣고, 흡수는 RoPE가 없는 내용 성분에만 씁니다([MLA 저장 구조 글](/posts/model-advanced-mla-storage/)).
 
-점수를 구했으니, 이제 같은 확률로 Value를 합치는 순서도 바꿔 보겠습니다. 그림 6의 세 줄도 같은 결과를 내는 세 계산 순서입니다. 그림 6의 W<sup>O</sup><sub>h</sub>는 그림 4의 출력 가중치 W<sup>O</sup>에서 head h에 해당하는 행 묶음이고, Y<sub>h</sub>는 head h가 최종 출력에 더하는 몫입니다. 모든 head의 Y<sub>h</sub>를 더하면 그림 4의 Y와 같습니다.
+같은 원리로, 확률을 이용해 Value를 합치는 순서도 바꿀 수 있습니다. 그림 6의 세 줄도 같은 결과를 내는 세 계산 순서입니다. 그림 6의 W<sup>O</sup><sub>h</sub>는 그림 4의 출력 가중치 W<sup>O</sup>에서 head h에 해당하는 행 묶음이고, Y<sub>h</sub>는 head h가 최종 출력에 더하는 몫입니다. 모든 head의 Y<sub>h</sub>를 더하면 그림 4의 Y와 같습니다.
 
 <Annot fig="mla-flow/04-value-absorption" n={6} layout="stack" textHead>
 <AnnotPart fig="mla-flow/04-value-absorption" panels="1">
@@ -211,7 +211,7 @@ MLA로 저장량은 크게 줄었지만 **읽는 범위**는 그대로입니다.
 
 ## DeepSeek-V3.2
 
-V3.2는 MLA를 그대로 두고 **DSA**(DeepSeek Sparse Attention)를 더해 **읽을 위치**를 고릅니다. 작은 lightning indexer가 점수를 매겨 위치를 최대 2,048개 고르고, 주 attention은 선택된 위치만 사용합니다. 보고서에 따르면 indexer는 주 attention이 실제로 주는 확률 분포를 따라가도록 학습합니다. 아래에서는 검색용 key를 만드는 법, 위치를 고르는 점수, 고른 위치만 쓰는 주 attention을 본 뒤 저장량과 읽는 양을 계산합니다. 그림 7은 그 효과를 보여 줍니다.
+V3.2는 MLA를 그대로 두고 **DSA**(DeepSeek Sparse Attention)를 더해 **읽을 위치**를 고릅니다. 작은 lightning indexer가 점수를 매겨 위치를 최대 2,048개 고르고, 주 Attention은 선택된 위치만 사용합니다. 보고서에 따르면 indexer는 주 Attention이 실제로 주는 확률 분포를 따라가도록 학습합니다. 그림 7은 DSA의 효과를 보여 줍니다.
 
 <Annot fig="deepseek-kv-cache/02-guide-v32" n={7} layout="cols" textHead>
 <AnnotPart fig="deepseek-kv-cache/02-guide-v32" panels="1">
@@ -228,12 +228,12 @@ V3.2는 토큰당 **48,068 B**입니다. V2보다 작은 것은 FP8을 쓰는 �
 
 ### DSA: indexer가 만드는 세 가지
 
-indexer는 attention의 점수 계산과 비슷한 방식으로 읽을 위치를 고르는 작은 모듈입니다. Value를 가중합해 출력을 만들지는 않습니다. indexer 쪽 값에는 위첨자 I(indexer)를 붙입니다. q<sup>I</sup><sub>j</sub>는 indexer head j의 query, k<sup>I</sup>는 검색용 key, w<sup>I</sup>는 head 가중치이고, 이를 만드는 가중치가 W<sup>IQ</sup>, W<sup>IK</sup>, W<sup>Iw</sup>입니다. 아래첨자 j는 주 attention의 head h와 다른, indexer head의 번호입니다. 그림 8처럼 세 가지를 만듭니다.
+indexer는 Attention의 점수 계산과 비슷한 방식으로 읽을 위치를 고르는 작은 모듈입니다. Value를 가중합해 출력을 만들지는 않습니다. indexer 쪽 값에는 위첨자 I(indexer)를 붙입니다. q<sup>I</sup><sub>j</sub>는 indexer head j의 query, k<sup>I</sup>는 검색용 key, w<sup>I</sup>는 head 가중치이고, 이를 만드는 가중치가 W<sup>IQ</sup>, W<sup>IK</sup>, W<sup>Iw</sup>입니다. 아래첨자 j는 주 Attention의 head h와 다른, indexer head의 번호입니다. 그림 8처럼 세 가지를 만듭니다.
 
 <Annot fig="dsa-flow/01-indexer-projections" n={8} layout="stack" textHead>
 <AnnotPart fig="dsa-flow/01-indexer-projections" panels="1">
 
-**indexer query.** q<sup>I</sup><sub>j</sub>는 MLA의 Query latent C<sup>Q</sup>에서 head j마다 만듭니다(indexer head 수 H<sup>I</sup> = 64, head당 차원 d<sup>I</sup> = 128). 주 attention과 같은 latent를 다시 씁니다.
+**indexer query.** q<sup>I</sup><sub>j</sub>는 MLA의 Query latent C<sup>Q</sup>에서 head j마다 만듭니다(indexer head 수 H<sup>I</sup> = 64, head당 차원 d<sup>I</sup> = 128). 주 Attention과 같은 latent를 다시 씁니다.
 
 </AnnotPart>
 <AnnotPart fig="dsa-flow/01-indexer-projections" panels="2">
@@ -272,7 +272,7 @@ indexer에는 softmax가 없고, w<sup>I</sup>도 확률이 아닙니다. 점수
 
 ### 고른 위치만 보는 MLA
 
-선택 목록이 정해지면 주 attention은 그 위치에만 확률을 남깁니다. 그림 10은 그림 5의 ②, 흡수된 MLA에 선택 마스크 M을 더한 모습입니다.
+선택 목록이 정해지면 주 Attention은 그 위치에만 확률을 남깁니다. 그림 10은 그림 5의 ②, 흡수된 MLA에 선택 마스크 M을 더한 모습입니다.
 
 <Annot fig="dsa-flow/03-sparse-attention" n={10} layout="stack" whole textHead>
 <AnnotPart fig="dsa-flow/03-sparse-attention" panels="1" xr="0.018-0.941">
@@ -288,7 +288,7 @@ indexer에는 softmax가 없고, w<sup>I</sup>도 확률이 아닙니다. 점수
 
 ### V3.2의 KV 캐시 계산하기
 
-먼저 구조만 보겠습니다. 저장하는 값은 MLA의 576차원에 검색용 key 128차원이 더해진 704차원입니다. 모두 BF16으로 저장한다고 하면 61층 × 704 × 2 B = 85,888 B로, V3(70,272 B)보다 22% 늘어납니다. **DSA는 저장량을 줄이는 기술이 아닙니다.** 선택되지 않은 위치도 캐시에서 지우지 않습니다. 다음 토큰은 다른 위치를 고를 수 있기 때문입니다.
+먼저 구조만 보겠습니다. 저장하는 값은 MLA의 576차원에 검색용 key 128차원이 더해진 704차원입니다. 모두 BF16으로 저장한다고 하면 61층 × 704 × 2 B = 85,888 B로, V3(70,272 B)보다 22% 늘어납니다. **DSA는 읽는 양을 줄이는 기술이며, 구조상 저장량은 오히려 늘어납니다.** 선택되지 않은 위치도 캐시에서 지우지 않습니다. 다음 토큰은 다른 위치를 고를 수 있기 때문입니다.
 
 실제 배포에서는 정밀도를 낮춰 저장합니다. 토큰 하나, 층 하나에 저장하는 값은 두 묶음입니다.
 
@@ -305,20 +305,20 @@ V3.2: 61층 × (656 + 132) B = 48,068 B  (MHA의 약 1/82)
 
 ### 읽는 양으로 보면
 
-DSA가 줄이는 것은 decode 한 단계가 **읽는 양**입니다. 그림 7의 오른쪽 그래프는 128K 문맥에서 토큰 하나를 생성할 때(decode 한 단계) 모든 층이 읽는 양입니다. 막대 하나를 attention이 읽는 KV(파랑)와 위치를 고르려고 읽는 검색용 key(빨강)의 비율대로 나눠 칠했습니다. 각 층이 참조하는 캐시 항목을 한 번씩 셌습니다. 여러 층이 공유하는 캐시는 읽는 층마다 다시 세고, 같은 층의 여러 head나 Key와 Value 두 역할 때문에 중복해서 세지는 않습니다. SWA(최근 위치만 읽는 attention)와 scale, 캐시 항목 안의 패딩은 포함하고, 같은 값을 여러 번 읽는 것과 새 캐시 쓰기는 제외했습니다.
+DSA가 줄이는 것은 decode 한 단계가 **읽는 양**입니다. 그림 7의 오른쪽 그래프는 128K 문맥에서 토큰 하나를 생성할 때(decode 한 단계) 모든 층이 읽는 양입니다. 막대 하나를 Attention이 읽는 KV(파랑)와 위치를 고르려고 읽는 검색용 key(빨강)의 비율대로 나눠 칠했습니다. 각 층이 참조하는 캐시 항목을 한 번씩 셌습니다. 여러 층이 공유하는 캐시는 읽는 층마다 다시 세고, 같은 층의 여러 head나 Key와 Value 두 역할 때문에 중복해서 세지는 않습니다. SWA(최근 위치만 읽는 Attention)와 scale, 캐시 항목 안의 패딩은 포함하고, 같은 값을 여러 번 읽는 것과 새 캐시 쓰기는 제외했습니다.
 
 이 값은 선택된 KV와 검색 후보 key만 읽는다고 가정하고, 각 캐시 항목을 저장량과 같은 배포 캐시 형식의 bytes로 계산한 읽는 양입니다. 실제 메모리 트래픽은 아닙니다. 모두 BF16으로 저장했을 때의 값은 이 절 끝의 접기에 정리했습니다.
 
-V3.2에서 attention이 읽는 KV는 61층 × 2,048 위치 × 656 B ≈ 82 MB입니다. 위치 선택은 층마다 읽는 위치를 131,072개에서 2,048개로, 64분의 1로 줄입니다. 여기에 주 KV를 낮은 정밀도로 저장하는 효과가 더해집니다. 대신 indexer가 모든 위치의 key를 훑습니다. 61층 × 131,072 × 132 B ≈ 1.06 GB입니다. 합계는 약 1.14 GB이고, 검색용 key가 약 93%를 차지합니다. 다만 이것만으로 위치 고르기가 실행 시간의 대부분이라고 결론 내릴 수는 없습니다. 계산량과 실제 메모리 접근 방식이 다르기 때문입니다.
+V3.2에서 Attention이 읽는 KV는 61층 × 2,048 위치 × 656 B ≈ 82 MB입니다. 위치 선택은 층마다 읽는 위치를 131,072개에서 2,048개로, 64분의 1로 줄입니다. 여기에 주 KV를 낮은 정밀도로 저장하는 효과가 더해집니다. 대신 indexer가 모든 위치의 key를 훑습니다. 61층 × 131,072 × 132 B ≈ 1.06 GB입니다. 합계는 약 1.14 GB이고, 검색용 key가 약 93%를 차지합니다. 실행 시간 비중은 바이트 비율과 달라질 수 있습니다. 계산량과 실제 메모리 접근 방식이 다르기 때문입니다.
 
-그래도 주 attention으로 모든 위치를 읽는 것보다 indexer가 저렴한 이유는 key 하나가 작고(128차원, FP8), 모든 head가 같은 key를 읽으며, softmax 없이 ReLU와 가중합만 하기 때문입니다. 그러나 문맥 전체를 훑는다는 사실은 변하지 않습니다. 이 비용과 저장량을 함께 줄이는 것이 V4의 과제입니다. indexer의 원리는 [sparse indexer 글](/posts/model-advanced-sparse-indexer/)에서 다뤘습니다.
+그래도 주 Attention으로 모든 위치를 읽는 것보다 indexer가 저렴한 이유는 key 하나가 작고(128차원, FP8), 모든 head가 같은 key를 읽으며, softmax 없이 ReLU와 가중합만 하기 때문입니다. 그러나 문맥 전체를 훑는다는 사실은 변하지 않습니다. 이 비용과 저장량을 함께 줄이는 것이 V4의 과제입니다. indexer의 원리는 [sparse indexer 글](/posts/model-advanced-sparse-indexer/)에서 다뤘습니다.
 
 <details>
 <summary>더 알아보기: 모두 BF16으로 저장한다면</summary>
 
 정밀도 차이를 빼려면 같은 항목 수에 BF16 크기를 적용하면 됩니다(scale과 패딩 제외). 층 수와 구조는 모델마다 그대로이므로, 구조 하나만 바꾼 비교는 아닙니다. V4·V4.1 식의 각 항은 뒤의 해당 절에서 설명합니다.
 
-| 모델 | attention이 읽는 KV | 검색용 key | 합계 |
+| 모델 | Attention이 읽는 KV | 검색용 key | 합계 |
 | --- | ---: | ---: | ---: |
 | 가상 MHA | 515 GB | — | 515 GB |
 | V2 | 9.06 GB | — | 9.06 GB |
@@ -339,7 +339,7 @@ N = 131,072
 
 ## DeepSeek-V4-Flash
 
-V4는 **토큰 방향으로 압축**합니다. 여러 토큰의 KV를 합쳐 벡터 하나로 저장하며, 이 압축된 벡터 하나를 **entry**라고 부릅니다. 압축률이 다른 두 방식을 층마다 섞어 씁니다. **CSA**(Compressed Sparse Attention)는 겹치는 구간을 압축해 4토큰마다 entry 하나를 만들고, indexer로 골라 읽습니다. **HCA**(Heavily Compressed Attention)는 겹치지 않는 128토큰을 entry 하나로 압축하고, 완성된 entry를 모두 읽습니다. 최근 위치는 압축하지 않고 따로 보관합니다. 아래에서는 구조가 단순한 HCA부터 보고 CSA로 넘어간 뒤 숫자를 계산합니다. 그림 11은 그 효과를 보여 줍니다.
+V4는 **토큰 방향으로 압축**합니다. 여러 토큰의 KV를 합쳐 벡터 하나로 저장하며, 이 압축된 벡터 하나를 **entry**라고 부릅니다. 압축률이 다른 두 방식을 층마다 섞어 씁니다. **CSA**(Compressed Sparse Attention)는 겹치는 구간을 압축해 4토큰마다 entry 하나를 만들고, indexer로 골라 읽습니다. **HCA**(Heavily Compressed Attention)는 겹치지 않는 128토큰을 entry 하나로 압축하고, 완성된 entry를 모두 읽습니다. 최근 위치는 압축하지 않고 따로 보관합니다. 그림 11은 그 효과를 보여 줍니다.
 
 <Annot fig="deepseek-kv-cache/03-guide-v4" n={11} layout="cols" textHead>
 <AnnotPart fig="deepseek-kv-cache/03-guide-v4" panels="1">
@@ -354,11 +354,11 @@ V4-Flash는 토큰당 약 **3,514 B**입니다. 최근 위치를 따로 보관�
 </AnnotPart>
 </Annot>
 
-이 글은 V4-Flash를 기준으로 합니다. 43층 가운데 처음 2층은 최근 위치만 보는 SWA 층이고, CSA가 21층, HCA가 20층입니다. 또 V4는 MLA 위에 압축기를 더한 것이 아니라는 점을 먼저 짚어 두겠습니다. V4는 MLA처럼 head별 Key와 Value를 latent에서 펼치는 구조를 쓰지 않습니다. **하나의 512차원 entry를 모든 head가 Key와 Value로 함께 씁니다.** MLA의 W<sup>UK</sup>·W<sup>UV</sup>처럼 Key와 Value를 펼치는 가중치가 없고, 각 head의 Query가 entry와 직접 곱해집니다(그림 15).
+이 글은 V4-Flash를 기준으로 합니다. 43층 가운데 처음 2층은 최근 위치만 보는 SWA 층이고, CSA가 21층, HCA가 20층입니다. V4는 MLA처럼 head별 Key와 Value를 latent에서 펼치지 않고, **하나의 512차원 entry를 모든 head가 Key와 Value로 함께 씁니다.** MLA의 W<sup>UK</sup>·W<sup>UV</sup>처럼 Key와 Value를 펼치는 가중치가 없고, 각 head의 Query가 entry와 직접 곱해집니다(그림 15).
 
 ### HCA: 128개 토큰을 하나로
 
-이 글에서는 최근 128위치의 압축하지 않은 KV를 **local KV(SWA)**라고 부르겠습니다. SWA(sliding window attention)는 최근 위치만 읽는 attention입니다. 압축해서 긴 문맥에 걸쳐 쌓이는 쪽은 둘로 나뉩니다. attention이 실제로 읽는 압축 KV가 **main KV**이고, 뒤에서 볼 CSA에는 읽을 위치를 고르는 검색용 key가 더해집니다. main KV와 검색용 key를 합쳐 **global KV**라고 부릅니다. 여기서 local은 최근 위치라는 범위를 뜻합니다. V4 보고서는 최근 위치를 읽는 갈래를 sliding window attention으로 설명하고, local KV·main KV·global KV라는 이름은 V4.1 보고서가 씁니다.
+이 글에서는 최근 128위치의 압축하지 않은 KV를 <strong>local KV(SWA)</strong>라고 부르겠습니다. SWA(Sliding Window Attention)는 최근 위치만 읽는 Attention입니다. 압축해서 긴 문맥에 걸쳐 쌓이는 쪽은 둘로 나뉩니다. Attention이 실제로 읽는 압축 KV가 **main KV**이고, 뒤에서 볼 CSA에는 읽을 위치를 고르는 검색용 key가 더해집니다. main KV와 검색용 key를 합쳐 **global KV**라고 부릅니다. 여기서 local은 최근 위치라는 범위를 뜻합니다. V4 보고서는 최근 위치를 읽는 갈래를 Sliding Window Attention으로 설명하고, local KV·main KV·global KV라는 이름은 V4.1 보고서가 씁니다.
 
 V4부터는 표기가 조금 달라집니다. c<sup>Q</sup>는 MLA의 C<sup>Q</sup>처럼 작은 Query latent입니다. W<sup>KV</sup><sub>win</sub>은 최근 window(win)의 local KV를 만드는 가중치, W<sup>KV</sup><sub>comp</sub>는 압축(compression)할 후보를 만드는 가중치입니다. 여기서 **C는 MLA의 내용 성분이 아니라 압축할 후보 값**이고, **Z는 MLA의 head 출력이 아니라 후보마다 매기는 softmax 전 점수**입니다. 압축이 끝난 entry는 C<sup>Comp</sup>(compressed)로 씁니다.
 
@@ -416,7 +416,7 @@ HCA 층은 입력 X에서 세 갈래를 만듭니다.
 </AnnotPart>
 </Annot>
 
-이렇게 모은 entry를 attention이 Key와 Value로 함께 씁니다.
+이렇게 모은 entry를 Attention이 Key와 Value로 함께 씁니다.
 
 <Annot fig="hca-flow/04-attention" n={15} layout="stack" textHead>
 <AnnotPart fig="hca-flow/04-attention" panels="1">
@@ -450,7 +450,7 @@ CSA는 HCA와 같은 틀에 두 가지를 더합니다. 압축 구간을 겹치�
 <Annot fig="csa-flow/01-weight-map" n={16} layout="stack" textHead>
 <AnnotPart fig="csa-flow/01-weight-map" panels="1">
 
-**Query와 indexer.** Query 경로는 HCA와 같습니다. 새로 생긴 indexer는 주 attention과 공유하는 Query latent를 투영해 indexer query를 만듭니다.
+**Query와 indexer.** Query 경로는 HCA와 같습니다. 새로 생긴 indexer는 주 Attention과 공유하는 Query latent를 투영해 indexer query를 만듭니다.
 
 </AnnotPart>
 <AnnotPart fig="csa-flow/01-weight-map" panels="2">
@@ -472,7 +472,7 @@ CSA는 HCA와 같은 틀에 두 가지를 더합니다. 압축 구간을 겹치�
 </AnnotPart>
 <AnnotPart fig="csa-flow/02-overlap-compression" panels="1" yr="0.796-0.948">
 
-**이웃 entry.** 이웃한 entry가 원본 토큰 구간을 절반씩 공유하므로, 블록 경계 양쪽의 정보를 함께 반영할 수 있습니다. 가중 압축이므로 정보를 그대로 보존한다는 뜻은 아니며, 첫 entry에는 이전 구간이 없습니다.
+**이웃 entry.** 이웃한 entry가 원본 토큰 구간을 절반씩 공유하므로, 블록 경계 양쪽의 정보를 함께 반영할 수 있습니다. 가중 압축을 거치므로 원본 토큰 정보가 요약되어 반영되며, 첫 entry에는 이전 구간이 없습니다.
 
 </AnnotPart>
 </Annot>
@@ -531,7 +531,7 @@ main KV entry: RoPE 아닌 448차원 × 1 B (FP8 E4M3) + RoPE 64차원 × 2 B (B
 
 여기에 **local KV 캐시**가 별도로 있습니다. 43층 모두 최근 128개 위치의 KV를 압축 없이 보관합니다. 배포 형식으로 43 × 128 × 584 B ≈ 3.2 MB입니다. 이 값은 최근 128위치가 찬 뒤에는 더 늘지 않습니다. 그러나 토큰당 증가량이 작아진 만큼 전체 캐시에서 차지하는 비중은 커졌습니다. global KV를 토큰당 증가량 × 문맥 길이로 근사하면, 둘이 비슷해지는 문맥 길이는 약 900토큰입니다. 그보다 짧은 문맥에서는 local KV 캐시가 더 큽니다. 압축 블록의 반올림과 압축 중간 상태는 제외한 근사입니다.
 
-읽는 양(그림 11의 오른쪽 그래프)도 줄었습니다. attention이 읽는 KV는 약 21.5 MB, indexer가 읽는 key는 약 46.8 MB입니다. KV는 (CSA 21층 × (고른 512 + window 128) + HCA 20층 × (N/128 + 128) + SWA 2층 × 128)개 캐시 항목에 항목당 584 B를 곱한 값입니다. 압축 entry와 압축하지 않은 window 위치가 같은 형식으로 저장되기 때문입니다. indexer가 읽는 양은 검색용 key가 4배 압축되고, indexer를 쓰는 층이 21개뿐이며, key 하나도 132 B에서 68 B로 작아져서 V3.2의 1.06 GB보다 훨씬 작습니다. HCA 층은 압축 entry를 모두 읽으므로, 이 부분은 문맥에 비례해 계속 늘어납니다.
+읽는 양(그림 11의 오른쪽 그래프)도 줄었습니다. Attention이 읽는 KV는 약 21.5 MB, indexer가 읽는 key는 약 46.8 MB입니다. KV는 (CSA 21층 × (고른 512 + window 128) + HCA 20층 × (N/128 + 128) + SWA 2층 × 128)개 캐시 항목에 항목당 584 B를 곱한 값입니다. 압축 entry와 압축하지 않은 window 위치가 같은 형식으로 저장되기 때문입니다. indexer가 읽는 양은 검색용 key가 4배 압축되고, indexer를 쓰는 층이 21개뿐이며, key 하나도 132 B에서 68 B로 작아져서 V3.2의 1.06 GB보다 훨씬 작습니다. HCA 층은 압축 entry를 모두 읽으므로, 이 부분은 문맥에 비례해 계속 늘어납니다.
 
 ## DeepSeek-V4.1-Flash
 
@@ -593,7 +593,7 @@ CSA2의 각 층은 세 모드 중 하나로 고정되어 있습니다.
 <Annot fig="csa2-flow/01-three-modes" n={23} layout="stack" textHead>
 <AnnotPart fig="csa2-flow/01-three-modes" panels="1">
 
-**Full** 층은 main KV와 검색용 key를 새로 만들고, 자기 indexer로 top-k를 고릅니다. **global KV를 저장하는 층은 Full 층뿐입니다.** Full도 모든 위치를 읽는 dense attention이 아니라 top-k만 읽습니다.
+**Full** 층은 main KV와 검색용 key를 새로 만들고, 자기 indexer로 top-k를 고릅니다. **global KV를 저장하는 층은 Full 층뿐입니다.** Full도 모든 위치를 읽는 Dense Attention이 아니라 top-k만 읽습니다.
 
 **Reindex** 층은 가까운 Full 층의 main KV와 검색용 key를 빌리고, 자기 indexer query로 위치를 다시 고릅니다.
 
@@ -602,12 +602,12 @@ CSA2의 각 층은 세 모드 중 하나로 고정되어 있습니다.
 </AnnotPart>
 <AnnotPart fig="csa2-flow/01-three-modes" panels="2">
 
-**세 모드 공통.** 고른 main KV 행과 이 층의 local KV를 이어 붙이고, 이 층의 Query로 attention을 계산합니다. 그림은 한 번만 그렸지만 모든 층이 각자 계산합니다.
+**세 모드 공통.** 고른 main KV 행과 이 층의 local KV를 이어 붙이고, 이 층의 Query로 Attention을 계산합니다. 그림은 한 번만 그렸지만 모든 층이 각자 계산합니다.
 
 </AnnotPart>
 </Annot>
 
-공유하는 것은 global KV와 선택 목록이지 attention의 결과가 아닙니다. 층마다 표현이 다른데도 공유가 성립하는 것은, 모델이 처음부터 이 공유 구조로 학습되기 때문입니다. 층간 공유의 원리는 [층간 KV 공유 글](/posts/model-advanced-cross-layer-kv/)에서 다뤘습니다.
+공유하는 것은 global KV와 선택 목록이지 Attention의 결과가 아닙니다. 층마다 표현이 다른데도 공유가 성립하는 것은, 모델이 처음부터 이 공유 구조로 학습되기 때문입니다. 층간 공유의 원리는 [층간 KV 공유 글](/posts/model-advanced-cross-layer-kv/)에서 다뤘습니다.
 
 앞에서 말한 encoder 20층과 decoder 20층의 배치는 그림 24와 같습니다.
 
@@ -674,7 +674,7 @@ global KV를 여러 층이 공유해도 읽는 Query는 층마다 다릅니다.
 </AnnotPart>
 </Annot>
 
-replay는 KV를 투영만 하는 것이 아니라, 최근 위치들을 decoder 층에 차례로 통과시키며 attention과 FFN까지 실행합니다. 첫 decoder 층은 그 위치의 encoder 출력을, 다음 층은 바로 아래 decoder 층의 출력을 받고, 실행하는 동안 global KV에서 선택한 항목도 읽습니다.
+replay는 KV를 투영만 하는 것이 아니라, 최근 위치들을 decoder 층에 차례로 통과시키며 Attention과 FFN까지 실행합니다. 첫 decoder 층은 그 위치의 encoder 출력을, 다음 층은 바로 아래 decoder 층의 출력을 받고, 실행하는 동안 global KV에서 선택한 항목도 읽습니다.
 
 긴 prompt에서는 prefill에서 실행하는 (위치, 층) 칸 수가 약 절반으로 줄어듭니다(decoder 20층을 prompt 전체가 아닌 최근 구간에만 실행하므로). 이것은 KV 캐시가 아니라 **prefill 계산**을 줄이는 효과이고, 절반이라는 값도 칸 수의 비율이지 시간의 비율이 아닙니다.
 
@@ -696,7 +696,7 @@ V4.1-Flash: (3 ÷ 2 + 1) × (288 + 68) B = 2.5 × 356 = 890 B  (MHA의 약 1/4,4
 
 local KV 캐시는 40층 모두 최근 128위치를 보관합니다. 배포 형식(RoPE 부분까지 512차원 모두 FP8, 32채널마다 UE8M0 scale, 토큰당 528 B)으로 40 × 128 × 528 B ≈ 2.7 MB입니다. 같은 근사로 토큰당 890 B와 비교하면, 둘이 비슷해지는 문맥 길이는 약 3,038토큰입니다. 그보다 짧은 문맥에서는 최근 위치를 보관하는 데 드는 저장량이 오히려 더 큽니다.
 
-읽는 양(그림 20의 오른쪽 그래프)은 attention이 읽는 KV가 약 8.3 MB, indexer가 읽는 key가 약 26.7 MB입니다. KV 읽기는 main KV 5.6 MB(entry당 288 B)와 local KV 2.7 MB(528 B)의 합입니다. 검색용 key는 encoder Full 3층이 N/2개씩, decoder Full 1층이 N개, Reindex 4층이 후보 16,384개씩 읽어, (3 × N/2 + N + 4 × 16,384) × 68 B입니다. KV를 공유해도 각 층은 attention을 계산하므로, 38개 CSA2 층이 각각 512개 main entry를 읽습니다. 저장량은 한 벌이지만 읽기는 층마다 일어납니다.
+읽는 양(그림 20의 오른쪽 그래프)은 Attention이 읽는 KV가 약 8.3 MB, indexer가 읽는 key가 약 26.7 MB입니다. KV 읽기는 main KV 5.6 MB(entry당 288 B)와 local KV 2.7 MB(528 B)의 합입니다. 검색용 key는 encoder Full 3층이 N/2개씩, decoder Full 1층이 N개, Reindex 4층이 후보 16,384개씩 읽어, (3 × N/2 + N + 4 × 16,384) × 68 B입니다. KV를 공유해도 각 층은 Attention을 계산하므로, 38개 CSA2 층이 각각 512개 main entry를 읽습니다. 저장량은 한 벌이지만 읽기는 층마다 일어납니다.
 
 ## 무엇을 줄였고 무엇이 남았나
 
@@ -712,22 +712,22 @@ local KV 캐시는 40층 모두 최근 128위치를 보관합니다. 배포 형�
 
 정밀도도 세대마다 함께 내려갔습니다. BF16에서 FP8, FP4로 가면서 같은 구조라도 저장량이 절반, 다시 절반 가까이 줄었습니다.
 
-남는 비용도 분명합니다. 첫째, **local KV 캐시**는 최근 128위치가 찬 뒤에는 고정된 크기로 남고, 토큰당 증가량이 작아질수록 상대적으로 커집니다. 둘째, **위치를 고르는 비용**입니다. 그림 1의 오른쪽 그래프에서 sparse 모델의 읽는 양은 대부분 검색용 key가 차지합니다. 셋째, 압축과 선택, CED의 replay에는 **근사**가 들어갑니다. 압축과 선택은 모델이 그 구조로 학습된 것이고, replay는 prefill을 실행하는 방식의 근사입니다. 어느 쪽이든 MHA와 같은 품질을 낸다고 가정할 수는 없고, 품질은 보고서의 평가로 판단해야 합니다.
+남는 비용도 분명합니다. 첫째, **local KV 캐시**는 최근 128위치가 찬 뒤에는 고정된 크기로 남고, 토큰당 증가량이 작아질수록 상대적으로 커집니다. 둘째, **위치를 고르는 비용**입니다. 그림 1의 오른쪽 그래프에서 sparse 모델의 읽는 양은 대부분 검색용 key가 차지합니다. 셋째, 압축과 선택, CED의 replay에는 **근사**가 들어갑니다. 압축과 선택은 모델이 그 구조로 학습된 것이고, replay는 prefill을 실행하는 방식의 근사입니다. 어느 쪽이든 품질은 MHA와 다를 수 있으므로 보고서의 평가 결과로 판단해야 합니다.
 
-마지막으로, 저장량이 1/4,400이 되었다고 decode가 4,400배 빨라지는 것은 아닙니다. 실제 속도는 계산량, 커널 구현, 메모리 배치, 배치 크기에 따라 달라집니다.
+실제 decode 속도는 저장량 축소 배수만으로 정해지지 않으며, 계산량, 커널 구현, 메모리 배치, 배치 크기가 함께 결정합니다.
 
 ## 출처
 
 **모델 구조와 보고서**
-- DeepSeek-V2 보고서 §2.1. 가상 MHA는 표 1의 attention 방식별 저장량 비교와 같은 방식으로 계산했습니다. 초록의 "KV 캐시 93.3% 감소"는 DeepSeek 67B와의 비교라서 이 글의 배수와 다릅니다. https://arxiv.org/abs/2405.04434
+- DeepSeek-V2 보고서 §2.1. 가상 MHA는 표 1의 Attention 방식별 저장량 비교와 같은 방식으로 계산했습니다. 초록의 "KV 캐시 93.3% 감소"는 DeepSeek 67B와의 비교라서 이 글의 배수와 다릅니다. https://arxiv.org/abs/2405.04434
 - DeepSeek-V3.2 공식 추론 코드(Indexer, KV 캐시). decode에서는 흡수(②) 경로를 씁니다. https://huggingface.co/deepseek-ai/DeepSeek-V3.2/tree/main/inference
 - DeepSeek-V4 보고서 §2.3, §4.2.1과 V4-Flash config: https://arxiv.org/abs/2606.19348 · https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash
 - DeepSeek-V4.1-Flash 보고서 §2.2–2.4, §3.2.2, §4.2.1과 config. 초록의 global KV 캐시 890 B/토큰은 본문의 계산과 같습니다. 계층형 indexer는 보고서가 후속 학습에서 도입한 구조입니다. 그림 26·27의 CED와 bounded replay도 보고서의 실행 방식이며, 이 글에서 검토한 공개 참조 코드에는 이 실행 경로가 따로 구현되어 있지 않습니다. https://arxiv.org/abs/2609.19969
 
 **저장량 계산에 쓴 캐시 형식**
-- V3.2 주 KV: FlashMLA의 FP8 KV cache 형식(토큰마다 FP8 값 512 B, scale 16 B, RoPE 128 B, 추가 패딩 없음). https://github.com/deepseek-ai/FlashMLA/blob/ba89a3466e9470ad08ab39738d4e7bb66989e1e7/README.md#fp8-kv-cache
+- V3.2 주 KV: FlashMLA의 FP8 KV 캐시 형식(토큰마다 FP8 값 512 B, scale 16 B, RoPE 128 B, 추가 패딩 없음). https://github.com/deepseek-ai/FlashMLA/blob/ba89a3466e9470ad08ab39738d4e7bb66989e1e7/README.md#fp8-kv-cache
 - V3.2 검색용 key: SGLang IndexKeyCache(64토큰 페이지에 값과 scale을 나눠 8,448 B). HF 참조 코드는 C<sup>KV</sup>를 BF16 버퍼에 두므로, 그 코드대로 계산하면 61 × (1,152 + 132) = 78,324 B입니다. https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/mem_cache/index_key_cache.py
 - V4·V4.1: SGLang의 DeepSeek-V4 커널 형식과 메모리 풀(V4 584 B·페이지 정렬, V4.1 FP4 288 B, 검색용 key 68 B). 엔진과 옵션에 따라 형식이 다를 수 있습니다. V2도 FP8 KV 옵션으로 배포할 수 있고, V4에는 RoPE까지 FP8로 저장하는 TensorRT-LLM 경로도 있습니다. https://github.com/sgl-project/sglang/blob/main/python/sglang/kernels/ops/attention/dsv4/kv_layout.py · https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/mem_cache/deepseek_v4_memory_pool.py
 
 **읽는 양 계산**
-- 각 층이 attention에 쓰는 KV와 위치 선택에 필요한 검색용 key를 한 번씩, 저장량과 같은 배포 캐시 형식으로 계산한 읽는 양입니다. scale과 캐시 항목 안의 패딩을 포함합니다. 접기의 BF16 값은 같은 항목 수에 BF16 크기를 적용했습니다. V3.2 참조 코드의 주 attention과 V4.1 참조 코드의 Reindex는 전체 점수를 계산한 뒤 마스크를 적용하므로, 그 코드의 실제 접근량과는 다릅니다.
+- 각 층이 Attention에 쓰는 KV와 위치 선택에 필요한 검색용 key를 한 번씩, 저장량과 같은 배포 캐시 형식으로 계산한 읽는 양입니다. scale과 캐시 항목 안의 패딩을 포함합니다. 접기의 BF16 값은 같은 항목 수에 BF16 크기를 적용했습니다. V3.2 참조 코드의 주 Attention과 V4.1 참조 코드의 Reindex는 전체 점수를 계산한 뒤 마스크를 적용하므로, 그 코드의 실제 접근량과는 다릅니다.

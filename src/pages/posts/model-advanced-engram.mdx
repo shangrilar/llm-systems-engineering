@@ -6,9 +6,9 @@ description: "토큰 묶음으로 조회한 벡터를 문맥 gate로 조절하�
 date: 2026-11-23
 ---
 
-[N-gram 임베딩](/posts/model-advanced-ngram-embedding/)에서는 짧은 토큰 묶음으로 표의 주소를 정하고 학습된 벡터를 읽었습니다. 하지만 같은 묶음이 더 긴 문맥에서도 항상 같은 역할을 하는 것은 아닙니다. 조회한 표현을 이번 문맥에서 얼마나 사용할지도 정해야 합니다.
+[N-gram 임베딩](/posts/model-advanced-ngram-embedding/)은 짧은 토큰 묶음으로 표의 주소를 정해 정적인 벡터를 읽어 옵니다. 그러나 같은 토큰 묶음이라도 앞선 긴 문맥에 따라 의미와 중요도가 달라지므로, 조회한 표현을 현재 문맥에 맞춰 얼마나 반영할지 동적으로 조절하는 메커니즘이 필요합니다.
 
-[Engram](https://arxiv.org/html/2601.07372v1)은 **주소는 토큰 묶음으로 정하고, 반영량은 현재 문맥 표현으로 조절하는 모듈**입니다. 먼저 모델 안의 삽입 위치를 본 뒤 조회와 gate 계산을 확대하겠습니다. 이어 시간 방향의 보정과 residual 결합을 살펴보고, 왜 입력 대신 중간 층에 넣는지 돌아보겠습니다.
+[Engram](https://arxiv.org/html/2601.07372v1)은 **주소는 토큰 묶음으로 정하고, 반영량은 현재 문맥 표현으로 조절하는 조건부 메모리 모듈**입니다. 정적 조회를 문맥 기반 게이팅과 결합해 중간 층에 삽입함으로써, 표현력과 호스트 메모리 전송 지연 은닉을 동시에 달성합니다.
 
 ## 모델 안의 Engram
 
@@ -22,7 +22,7 @@ Engram 안에는 토큰 ID로 주소를 미리 정하는 조회 경로와, 앞�
 
 ## 토큰 묶음으로 기억 조회
 
-그림 2의 A는 두 입력을 만들어 문맥 gate에서 결합하는 전체 흐름입니다. B는 A의 점선으로 묶은 조회 구간을, C는 두 입력이 만나는 문맥 gate를 확대합니다. 파란 경로는 기존 임베딩과 backbone을 거쳐 현재 문맥 <math><msub><mi>h</mi><mtext>t</mtext></msub></math>를 만듭니다. 청록색 경로는 조회용 ID로 변환한 뒤 표의 행을 읽어 <math><msub><mi>e</mi><mtext>t</mtext></msub></math>를 만듭니다. 여기의 e는 앞 글의 기본 토큰 임베딩 e(B)와 달리 **Engram에서 조회한 벡터**입니다.
+그림 2는 전체 흐름(A), 조회 구간(B), 문맥 gate(C)를 단계별로 보여줍니다. 기존 임베딩과 backbone 경로가 현재 문맥 <math><msub><mi>h</mi><mtext>t</mtext></msub></math>를 만드는 동안, 별도의 조회 경로는 입력 토큰을 조회용 ID로 변환해 표에서 <math><msub><mi>e</mi><mtext>t</mtext></msub></math>를 읽습니다. 여기서 e는 기본 토큰 임베딩과 별개인 **Engram 조회 벡터**입니다.
 
 <a href="/images/model-advanced-engram/01-lookup-and-context.png?v=7576005c2b98" id="figure-2"><picture><source width="720" height="5362" media="(max-width: 600px)" srcSet="/images/model-advanced-engram/01-lookup-and-context-mobile.png?v=316f42d01186" /><img width="2400" height="6112" src="/images/model-advanced-engram/01-lookup-and-context.png?v=7576005c2b98" alt="원래 token ID에서 기본 embedding 경로와 canonical ID 조회 경로가 갈라진다. 조회 벡터를 Key와 Value로 변환하고 문맥 hidden으로 gate를 만든다." loading="lazy" /></picture></a>
 
@@ -38,7 +38,7 @@ Key는 현재 문맥과 비교하고, Value는 그 결과에 따라 반영됩니
 
 [논문 §2.3의 gate](https://arxiv.org/html/2601.07372v1#S2.SS3)는 h와 k를 각각 RMSNorm으로 정규화하고 내적을 구합니다. 이를 √d로 나눈 뒤 sigmoid를 적용해 0과 1 사이의 scalar α를 얻습니다. α를 v의 모든 성분에 곱한 결과가 gated value입니다.
 
-그림 3은 앞 문맥 P와 Q가 달라도 끝 세 토큰 A, B, C가 같은 경우입니다. 최대 길이 N=3이므로 두 경우의 (B,C), (A,B,C) 조회와 k, v는 같습니다. 긴 문맥의 영향을 받은 h만 바꾼 교육용 예시입니다.
+그림 3은 앞 문맥 P와 Q가 달라도 끝 세 토큰 A, B, C가 같은 경우입니다. 최대 길이 N=3이므로 두 경우의 (B,C), (A,B,C) 조회 결과와 k, v는 동일하고, 긴 문맥의 영향을 받은 h만 달라집니다.
 
 <a href="/images/model-advanced-engram/02-context-gate-numbers.png?v=0785fae298df" id="figure-3"><picture><source width="720" height="1292" media="(max-width: 600px)" srcSet="/images/model-advanced-engram/02-context-gate-numbers-mobile.png?v=1d314c899c2b" /><img width="2400" height="2082" src="/images/model-advanced-engram/02-context-gate-numbers.png?v=0785fae298df" alt="두 입력의 끝 ABC와 조회 Key·Value는 같지만 hidden 방향이 달라 gate가 약 0.8044와 0.1956이 된다." loading="lazy" /></picture></a>
 
@@ -46,9 +46,7 @@ d=2, k=[1,1], v=[2,−1]이고, h만 문맥 P의 [1,1]에서 문맥 Q의 [−1,�
 
 P에서는 h와 k의 내적이 1×1 + 1×1 = 2입니다. Q에서는 −1×1 + −1×1 = −2입니다. √2로 나눈 점수는 각각 √2와 −√2입니다. Sigmoid의 식 1 / (1 + exp(−s))에 이 점수 s를 넣으면 약 0.8044와 0.1956이 됩니다.
 
-결과는 반올림 전 α로 계산했습니다. 두 결과의 방향과 성분 비율은 같고 전체 반영량이 달라집니다. **Scalar 하나가 Value 전체를 조절**하므로 성분마다 다른 계수를 곱하지 않습니다.
-
-α는 사실이 맞을 확률이 아니라, 예측 loss를 통해 학습한 반영 계수입니다.
+반올림 전 α로 계산한 두 결과는 벡터의 방향과 성분 비율이 같고 전체 크기만 달라집니다. **Scalar 하나가 Value 전체의 반영량을 조절**하는 구조이며, α는 예측 loss로 종단간 학습되는 문맥 적합도 가중치입니다.
 
 ## Residual stream에 결합
 
@@ -60,7 +58,7 @@ P에서는 h와 k의 내적이 1×1 + 1×1 = 2입니다. Q에서는 −1×1 + �
 
 B 패널은 convolution이 읽는 위치를 확대합니다. [논문 §2.3](https://arxiv.org/html/2601.07372v1#S2.SS3)의 kernel 크기는 w=4, dilation은 δ=N입니다. N=3이면 현재 t와 t−3, t−6, t−9를 읽습니다. 시작부에서 과거가 부족하면 padding을 사용합니다.
 
-Depthwise convolution은 정규화된 벡터의 같은 성분 c에서 이 네 시점의 값을 가중합합니다. Convolution 단계 자체는 서로 다른 성분을 섞지 않습니다.
+Depthwise convolution은 정규화된 벡터의 각 성분 c별로 이 네 시점의 값을 독립적으로 가중합해 시간 방향의 국소 패턴을 보정합니다.
 
 C 패널은 [mHC](/posts/model-advanced-hc-mhc/)의 여러 residual branch를 보여줍니다. 같은 삽입 위치에서 조회 표와 Value 투영을 공유하고, Key 투영과 gate는 branch마다 따로 둡니다. 따라서 같은 Value라도 branch별 hidden에 따라 반영량이 달라집니다. 그림은 실제 실험의 네 branch 중 두 개를 펼쳤습니다.
 
@@ -72,8 +70,8 @@ C 패널은 [mHC](/posts/model-advanced-hc-mhc/)의 여러 residual branch를 �
 
 입력에 더한 표현은 이후 층들이 활용법을 학습합니다. 중간에서 결합하면 앞선 Attention으로 문맥을 얻은 h를 gate에 사용할 수 있습니다. 다만 삽입이 늦어질수록 앞선 층은 조회 정보를 활용하지 못합니다.
 
-[원논문 그림 2(b)](https://arxiv.org/html/2601.07372v1#S2.F2)처럼 추론에서는 조회 주소가 토큰 ID로 미리 정해집니다. 따라서 GPU가 앞선 블록을 계산하는 동안 호스트 메모리의 표 조회와 GPU 전송을 시작할 수 있습니다. 합류 시점에는 e와 h가 모두 필요하며, 중첩되는 정도는 전송 시간과 앞선 블록의 계산 시간에 달려 있습니다. 그림의 막대는 측정값이 아닌 실행 순서 예시입니다.
+[원논문 그림 2(b)](https://arxiv.org/html/2601.07372v1#S2.F2)처럼 추론에서는 조회 주소가 토큰 ID만으로 미리 확정됩니다. 이 성질 덕분에 대규모 Engram 해시 테이블을 GPU HBM 대신 **호스트 DRAM(CPU 메모리)에 오프로딩**하고, GPU가 앞선 블록을 계산하는 동안 필요한 행을 <strong>비동기 프리페치(prefetch)</strong>로 전송해 PCIe 전송 지연을 계산 뒤에 숨길 수 있습니다. 결과적으로 HBM 용량은 활성 가중치와 KV 캐시에 집중하고, 합류 시점까지 e와 h가 동시에 준비되도록 전송 시간과 앞선 블록의 연산 시간 균형을 맞춥니다.
 
-[논문 §6.2](https://arxiv.org/html/2601.07372v1#S6.SS2)의 12층 모델 단일 삽입 실험에서는 2층이 가장 좋았습니다. 이는 그림 1의 30층 모델에서 사용한 2·15층 배치와 다른 실험이며, 최적 위치는 모델 효과와 조회 지연을 함께 고려해야 합니다.
+[논문 §6.2](https://arxiv.org/html/2601.07372v1#S6.SS2)의 12층 모델 단일 삽입 실험에서는 2층 배치가 가장 높은 성능을 보였습니다. 그림 1의 30층 모델(2·15층 배치)처럼 모델 깊이에 따라 최적 삽입 지점은 표현력 향상과 프리페치 지연 은닉 사이의 균형으로 결정됩니다.
 
 토큰 묶음이 조회 주소를, 삽입 층의 문맥 표현이 반영량을 정합니다. 이 분리 덕분에 조회를 먼저 시작하고, 계산과 전송이 만나는 층을 선택할 수 있습니다.

@@ -6,9 +6,9 @@ description: "Calculate how a context gate controls a vector retrieved from toke
 date: 2026-11-23
 ---
 
-In [N-gram Embeddings](/en/posts/model-advanced-ngram-embedding/), we used short groups of tokens to determine table addresses and read learned vectors. But the same group does not always play the same role in a longer context. We also need to decide how much of the retrieved representation to use in the current context.
+In [N-gram Embeddings](/en/posts/model-advanced-ngram-embedding/), short token groups determine table addresses and retrieve static learned vectors. Because the same token group carries different meanings and relevance depending on the broader context, the model needs a mechanism to dynamically scale how much of the retrieved representation enters the computation.
 
-[Engram](https://arxiv.org/html/2601.07372v1) is **a module that uses token groups to set addresses and the current contextual representation to control how much of the retrieved vectors to incorporate**. We will first locate it in the model, then expand its lookup and gate calculations. Next, we will examine its refinement across time and residual addition, and return to why it is placed in a middle layer instead of at the input.
+[Engram](https://arxiv.org/html/2601.07372v1) is **a conditional memory module whose lookup addresses are set by token groups while its contribution is governed by the current contextual state**. By combining static table lookup with context-dependent gating at intermediate layers, it improves both representational capacity and host-memory latency hiding.
 
 ## Engram in the Model
 
@@ -22,7 +22,7 @@ Inside Engram, one path determines the lookup address in advance from token IDs,
 
 ## Retrieving Memory from Token Groups
 
-Panel A of Figure 2 shows the complete flow: two inputs are prepared and combined by the context gate. B expands the lookup path outlined in A; C expands the context gate where the two inputs meet. The blue path produces the current contextual state <math><msub><mi>h</mi><mtext>t</mtext></msub></math> through the existing embedding and backbone. The teal path converts them into lookup IDs, reads table rows, and produces <math><msub><mi>e</mi><mtext>t</mtext></msub></math>. Unlike the standard token embedding e(B) in the previous article, e here is **a vector retrieved by Engram**.
+Figure 2 breaks the module down into the overall flow (A), the lookup path (B), and the context gate (C). While the standard embedding and backbone compute the contextual state <math><msub><mi>h</mi><mtext>t</mtext></msub></math>, the lookup path maps input tokens to canonical IDs and reads table rows to form <math><msub><mi>e</mi><mtext>t</mtext></msub></math>. Here e denotes **the vector retrieved by Engram**, separate from the standard token embedding.
 
 <a href="/images/model-advanced-engram/en/01-lookup-and-context.png?v=f3094d568135" id="figure-2"><picture><source width="720" height="5342" media="(max-width: 600px)" srcSet="/images/model-advanced-engram/en/01-lookup-and-context-mobile.png?v=4b14fea15925" /><img width="2400" height="6112" src="/images/model-advanced-engram/en/01-lookup-and-context.png?v=f3094d568135" alt="Original token IDs split into the standard embedding path and the canonical-ID lookup path. The retrieved vector is projected into a Key and Value, and the contextual hidden state produces a gate." loading="lazy" /></picture></a>
 
@@ -38,7 +38,7 @@ The Key is compared with the current context, and the Value is incorporated acco
 
 The [gate in paper §2.3](https://arxiv.org/html/2601.07372v1#S2.SS3) applies RMSNorm separately to h and k, then takes their dot product. Dividing it by √d and applying sigmoid produces a scalar α between 0 and 1. Multiplying every component of v by α gives the gated value.
 
-In Figure 3, the preceding contexts P and Q differ, but the last three tokens A, B, C are the same. With maximum length N=3, both cases retrieve the same (B,C) and (A,B,C) entries, so k and v are also the same. This teaching example changes only h, which reflects the longer context.
+In Figure 3, the preceding contexts P and Q differ while the last three tokens A, B, C remain identical. With maximum length N=3, both cases retrieve the same (B,C) and (A,B,C) entries and produce identical k and v; only h changes to reflect the longer context.
 
 <a href="/images/model-advanced-engram/en/02-context-gate-numbers.png?v=9af7192916fc" id="figure-3"><picture><source width="720" height="1360" media="(max-width: 600px)" srcSet="/images/model-advanced-engram/en/02-context-gate-numbers-mobile.png?v=09e3bc0b7dd3" /><img width="2400" height="2082" src="/images/model-advanced-engram/en/02-context-gate-numbers.png?v=9af7192916fc" alt="Both inputs end in ABC and have the same retrieved Key and Value, but their hidden states point in different directions, producing gates of about 0.8044 and 0.1956." loading="lazy" /></picture></a>
 
@@ -46,9 +46,7 @@ Let d=2, k=[1,1], and v=[2,−1], changing only h from [1,1] in context P to [�
 
 In P, the dot product of h and k is 1×1 + 1×1 = 2. In Q, it is −1×1 + −1×1 = −2. Dividing by √2 gives scores of √2 and −√2. Substituting each score s into the sigmoid formula 1 / (1 + exp(−s)) gives approximately 0.8044 and 0.1956.
 
-The results were calculated using α before rounding. The two results have the same direction and component proportions, but differ in overall magnitude. **One scalar controls the entire Value**, so it does not apply a different coefficient to each component.
-
-α is not the probability that a fact is correct; it is a coefficient learned through the prediction loss to control how much to incorporate.
+Computed with unrounded α, the two outputs keep the same vector direction and component ratios while differing in overall magnitude. **A single scalar controls the entire Value**, and α is a context-relevance weight learned end-to-end from the prediction loss.
 
 ## Adding to the Residual Stream
 
@@ -60,7 +58,7 @@ The first path applies RMSNorm, depthwise causal convolution, and SiLU to Ṽ in
 
 Panel B expands the positions read by the convolution. In [paper §2.3](https://arxiv.org/html/2601.07372v1#S2.SS3), the kernel size is w=4 and the dilation is δ=N. When N=3, it reads the current position t and positions t−3, t−6, and t−9. Padding supplies missing history near the start.
 
-For each component c, the depthwise convolution takes a weighted sum of the normalized values at these four positions. The convolution step itself does not mix different components.
+For each component c independently, the depthwise convolution takes a weighted sum of the normalized values at these four positions to refine local temporal patterns.
 
 Panel C shows the multiple residual branches of [mHC](/en/posts/model-advanced-hc-mhc/). At a given insertion point, the lookup tables and Value projection are shared, while each branch has its own Key projection and gate. Thus, the same Value can contribute by different amounts depending on each branch's hidden state. The figure expands two of the four branches used in the experiment.
 
@@ -72,8 +70,8 @@ Figure 5 compares adding an N-gram representation at the input with adding it in
 
 When a representation is added at the input, subsequent layers learn how to use it. Combining it in a middle layer allows the gate to use h, which has gained context through preceding Attention. But the later the insertion, the more layers run without access to the retrieved information.
 
-As in [paper Figure 2(b)](https://arxiv.org/html/2601.07372v1#S2.F2), the lookup addresses during inference are known in advance from token IDs. Table lookup in host memory and transfer to the GPU can therefore start while the GPU computes preceding blocks. Both e and h must be ready at the point where the paths join, and the amount of overlap depends on transfer time and the computation time of preceding blocks. The bars in the figure illustrate execution order rather than measured timings.
+As in [paper Figure 2(b)](https://arxiv.org/html/2601.07372v1#S2.F2), lookup addresses during inference are determined purely from token IDs before the forward pass reaches the insertion layer. Systems can therefore offload large Engram hash tables to **host DRAM (CPU memory)** instead of occupying scarce GPU HBM, and **asynchronously prefetch** the required rows over PCIe while the GPU executes preceding blocks. This preserves HBM capacity for active weights and KV cache while overlapping transfer latency with computation; the degree of overlap depends on the balance between transfer time and preceding block compute time.
 
-In the [12-layer single-insertion experiment in paper §6.2](https://arxiv.org/html/2601.07372v1#S6.SS2), layer 2 performed best. This is a different experiment from the 2-and-15-layer placement in the 30-layer model of Figure 1; the best placement must account for both modeling effects and lookup latency.
+In the [12-layer single-insertion experiment in paper §6.2](https://arxiv.org/html/2601.07372v1#S6.SS2), layer 2 performed best. As in the 30-layer configuration of Figure 1 (layers 2 and 15), optimal placement balances modeling gains against prefetch latency hiding.
 
 Token groups set lookup addresses, and the contextual representation at the insertion layer determines how much to incorporate. This separation lets lookup start early while allowing the designer to choose the layer where computation and transfer meet.

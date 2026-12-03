@@ -13,7 +13,7 @@ One of the main costs of long-context inference is the **KV cache**: the Keys an
 
 DeepSeek changed its attention design several times between V2 and V4.1. This article follows those changes through one number, the **KV cache per token**. A hypothetical MHA model with V2's dimensions, storing every head's Key and Value, would use about 3.9 MB per token. V4.1-Flash uses 890 B per token (the growth per token in a long context; the local KV that keeps recent positions is separate), about 1/4,400 of that.
 
-This reduction did not happen in a single step. The cache per token can be seen roughly as built from four factors.
+The cache per token breaks down roughly into four factors, and each generation cut a different one.
 
 ```text
 KV cache per token ≈ width of the stored vector (dimensions)
@@ -22,11 +22,11 @@ KV cache per token ≈ width of the stored vector (dimensions)
                      ÷ compression ratio (how many tokens' KV is merged into one)
 ```
 
-V2's MLA narrowed the **width of the stored vector**. V3.2's DSA reduced **the number of positions read**, rather than the amount stored. V4's CSA and HCA use **compression along tokens**, merging the KV of several tokens into one stored vector, and V4.1's CSA2 lets layers share KV to reduce the **number of layers that store KV for the whole context**. Along the way, bytes per element also dropped from BF16 (2 B) to FP8 (1 B) and then FP4 (0.5 B). Below, we look at what changed in each generation through figures and then work out the numbers ourselves.
+V2's MLA narrowed the **width of the stored vector**. V3.2's DSA reduced **the number of positions read**, rather than the amount stored. V4's CSA and HCA use **compression along tokens**, merging the KV of several tokens into one stored vector, and V4.1's CSA2 lets layers share KV to reduce the **number of layers that store KV for the whole context**. Along the way, bytes per element also dropped from BF16 (2 B) to FP8 (1 B) and then FP4 (0.5 B).
 
 ## KV cache per token at a glance
 
-First, here are the numbers for five models in one figure. All bars use a **log scale**. Each step is 10×, so differences in bar length should not be read as ratios. Read the number at the end of each bar together with "≈1/N of MHA".
+Figure 1 places all five models side by side. Every bar uses a **log scale** where each step is 10×, so read the number at the end of each bar together with "≈1/N of MHA".
 
 <Annot fig="deepseek-kv-cache/00-kv-per-token" n={1} layout="cols" textHead>
 <AnnotPart fig="deepseek-kv-cache/00-kv-per-token" panels="1">
@@ -43,7 +43,7 @@ First, here are the numbers for five models in one figure. All bars use a **log 
 
 The format and bytes are listed under each bar. The bytes in a format line are the size of one item stored in one layer; the bold number combines them over the layers and the compression ratio into a per-token value. The section on each version shows how this is calculated. The scale in a format line is a factor that brings values stored at low precision back to their original size.
 
-A few things stand out. On the storage side, V3.2 is smaller than V2, but only because it stores in FP8. At the same precision, V3.2 is actually larger, because it also stores the search keys used to pick positions. V4 drops by more than an order of magnitude, and V4.1 reaches 890 B. Under V4 and V4.1, an orange line adds a local KV (SWA) that is kept separately: the KV of only the last 128 positions. By the end of this article, you will see why these values come out the way they do.
+A few things stand out. On the storage side, V3.2 is smaller than V2, but only because it stores in FP8. At the same precision, V3.2 is actually larger, because it also stores the search keys used to pick positions. V4 drops by more than an order of magnitude, and V4.1 reaches 890 B. Under V4 and V4.1, an orange line adds a local KV (SWA) that is kept separately: the KV of only the last 128 positions.
 
 <details>
 <summary>More detail: how this article counts "KV cache per token"</summary>
@@ -53,7 +53,7 @@ A few things stand out. On the storage side, V3.2 is smaller than V2, but only b
 - **Search keys are included.** A search key is the small key an indexer scores to rank candidate positions; the flow diagrams label it "indexer key." From V3.2 on, models store these keys separately to pick positions to read. They also build up in proportion to context, so they are counted.
 - **The local KV cache that keeps only recent positions is listed separately.** Once the last 128 positions are filled it stops growing, so it is not part of the per-token growth. The local KV values in the figure are the data size of the last 128 positions, excluding intermediate compression state.
 - **These values are computed from model configs and cache formats, not measured on GPUs.**
-- **The hypothetical MHA** is a reference that assumes the same size as V2 (60 layers, 128 heads, 128 dimensions per head) with every head's Key and Value stored. No such model exists, and it is not meant to be an MHA model of equal quality.
+- **The hypothetical MHA** is a reference that assumes the same size as V2 (60 layers, 128 heads, 128 dimensions per head) with every head's Key and Value stored. It is a calculation baseline for scale comparison rather than a real model.
 
 </details>
 
@@ -70,7 +70,7 @@ At about 3.9 MB per token, a 128K-token context (131,072 positions) needs about 
 
 ## DeepSeek-V2
 
-V2 narrows the **width of the stored vector** with **MLA** (Multi-head Latent Attention). Instead of per-head Key and Value, it stores a small shared vector (the latent) from which they can be built, plus a positional Key. The model does not compress MHA's Key and Value and restore them; it is trained from the start with Key and Value built from the latent. Below we look at what is stored, how attention is computed without expanding per-head Key and Value (rebuilding them from the cache), and then the storage per token. Figure 2 shows the effect.
+V2 narrows the **width of the stored vector** with **MLA** (Multi-head Latent Attention). Instead of per-head Key and Value, it stores a small shared vector (the latent) from which they can be built, plus a positional Key. The model is trained from the start to build Key and Value from the latent, rather than compressing and restoring MHA's Key and Value after the fact. Figure 2 shows the effect.
 
 <Annot fig="deepseek-kv-cache/01-guide-v2" n={2} layout="cols" textHead>
 <AnnotPart fig="deepseek-kv-cache/01-guide-v2" panels="1">
@@ -189,7 +189,7 @@ With the score in hand, the same can be done for how the probabilities combine t
 </AnnotPart>
 <AnnotPart fig="mla-flow/04-value-absorption" panels="2">
 
-**② Absorb.** First, use the probabilities to take a weighted sum of the rows of C<sup>KV</sup>, giving U<sub>h</sub>. Then multiply U<sub>h</sub> by W<sup>UV</sup><sub>h</sub> and the output weight. the Value is never expanded: expanding means building the Value for all T positions, while ② multiplies W<sup>UV</sup><sub>h</sub> only into the result after weighting (one row in decode).
+**② Absorb.** First, use the probabilities to take a weighted sum of the rows of C<sup>KV</sup>, giving U<sub>h</sub>. Then multiply U<sub>h</sub> by W<sup>UV</sup><sub>h</sub> and the output weight. The Value is never expanded: expanding means building the Value for all T positions, while ② multiplies W<sup>UV</sup><sub>h</sub> only into the result after weighting (one row in decode).
 
 </AnnotPart>
 <AnnotPart fig="mla-flow/04-value-absorption" panels="3">
@@ -215,7 +215,7 @@ MLA cut storage sharply, but the **range that is read** is unchanged. Each decod
 
 ## DeepSeek-V3.2
 
-V3.2 keeps MLA and adds **DSA** (DeepSeek Sparse Attention) to choose **which positions to read**. A small lightning indexer scores positions and picks up to 2,048 of them, and the main attention uses only the picked positions. According to the report, the indexer is trained to follow the probability distribution the main attention actually produces. Below we look at how the search key is built, the score that picks positions, and the main attention over the picked positions, and then work out storage and reads. Figure 7 shows the effect.
+V3.2 keeps MLA and adds **DSA** (DeepSeek Sparse Attention) to choose **which positions to read**. A small lightning indexer scores positions and picks up to 2,048 of them, and the main attention uses only the picked positions. According to the report, the indexer is trained to follow the probability distribution the main attention actually produces. Figure 7 shows the effect of DSA.
 
 <Annot fig="deepseek-kv-cache/02-guide-v32" n={7} layout="cols" textHead>
 <AnnotPart fig="deepseek-kv-cache/02-guide-v32" panels="1">
@@ -292,7 +292,7 @@ The figure only expresses the result with a mask. Whether a real kernel reads on
 
 ### Calculating V3.2's KV cache
 
-Start with the structure alone. What is stored is MLA's 576 dimensions plus a 128-dimensional search key, 704 dimensions in all. If everything were stored in BF16, that would be 61 layers × 704 × 2 B = 85,888 B, 22% more than V3 (70,272 B). **DSA is not a technique for reducing storage.** Unpicked positions are not removed from the cache either, because the next token may pick different positions.
+Start with the structure alone. What is stored is MLA's 576 dimensions plus a 128-dimensional search key, 704 dimensions in all. If everything were stored in BF16, that would be 61 layers × 704 × 2 B = 85,888 B, 22% more than V3 (70,272 B). **DSA reduces reads rather than storage; structurally, storage grows.** Unpicked positions are not removed from the cache either, because the next token may pick different positions.
 
 Real deployments store at lower precision. For one token in one layer, two groups of values are stored.
 
@@ -313,7 +313,7 @@ What DSA cuts is what one decode step **reads**. The right chart of Figure 7 sho
 
 This value assumes that only the selected KV and the candidate search keys are read, and computes each cache item's size in the same deployed cache format as storage. It is a computed amount, not actual memory traffic. The reads if everything were stored in BF16 are collected in the box at the end of this section.
 
-In V3.2, the KV read by attention is 61 layers × 2,048 positions × 656 B ≈ 82 MB. Position selection cuts the positions each layer reads from 131,072 to 2,048, to 1/64, and storing the main KV at lower precision adds to that. In exchange, the indexer scans the keys of every position: 61 layers × 131,072 × 132 B ≈ 1.06 GB. The total is about 1.14 GB, and search keys make up about 93% of it. That alone does not mean picking positions takes most of the execution time, because computation and actual memory access patterns differ.
+In V3.2, the KV read by attention is 61 layers × 2,048 positions × 656 B ≈ 82 MB. Position selection cuts the positions each layer reads from 131,072 to 2,048, to 1/64, and storing the main KV at lower precision adds to that. In exchange, the indexer scans the keys of every position: 61 layers × 131,072 × 132 B ≈ 1.06 GB. The total is about 1.14 GB, and search keys make up about 93% of it. Execution time can diverge from byte ratios, because compute and actual memory access patterns differ.
 
 The indexer is still cheaper than reading every position with the main attention because each key is small (128 dimensions, FP8), every head reads the same key, and there is no softmax, only ReLU and a weighted sum. But it still scans the whole context. Cutting this cost together with storage is the task V4 takes on. How the indexer works is covered in the [sparse indexer article](/en/posts/model-advanced-sparse-indexer/).
 
@@ -343,7 +343,7 @@ If everything were stored in BF16, V3.2's total is about 1/4 of V2's. It differs
 
 ## DeepSeek-V4-Flash
 
-V4 uses **compression along tokens**: it merges the KV of several tokens and stores the result as one vector. This one compressed vector is called an **entry**. It mixes two schemes with different compression ratios across layers. **CSA** (Compressed Sparse Attention) compresses overlapping spans into one entry every 4 tokens and reads selectively with an indexer. **HCA** (Heavily Compressed Attention) compresses 128 non-overlapping tokens into one entry and reads every completed entry. Recent positions are kept separately without compression. Below we start with HCA, which is simpler, move on to CSA, and then work out the numbers. Figure 11 shows the effect.
+V4 uses **compression along tokens**: it merges the KV of several tokens and stores the result as one vector. This one compressed vector is called an **entry**. It mixes two schemes with different compression ratios across layers. **CSA** (Compressed Sparse Attention) compresses overlapping spans into one entry every 4 tokens and reads selectively with an indexer. **HCA** (Heavily Compressed Attention) compresses 128 non-overlapping tokens into one entry and reads every completed entry. Recent positions are kept separately without compression. Figure 11 shows the effect.
 
 <Annot fig="deepseek-kv-cache/03-guide-v4" n={11} layout="cols" textHead>
 <AnnotPart fig="deepseek-kv-cache/03-guide-v4" panels="1">
@@ -358,7 +358,7 @@ Reads under the same conditions are about **68 MB**.
 </AnnotPart>
 </Annot>
 
-This article uses V4-Flash as its reference. Of its 43 layers, the first 2 are SWA layers that see only recent positions; 21 are CSA and 20 are HCA. It is also worth noting up front that V4 is not MLA with a compressor added. V4 does not expand per-head Key and Value from a latent the way MLA does. **A single 512-dimensional entry serves as both Key and Value for every head.** There are no weights like MLA's W<sup>UK</sup> and W<sup>UV</sup> that expand Key and Value; each head's Query is multiplied with the entry directly (Figure 15).
+This article uses V4-Flash as its reference. Of its 43 layers, the first 2 are SWA layers that see only recent positions; 21 are CSA and 20 are HCA. Unlike MLA, V4 does not expand per-head Key and Value from a latent: **a single 512-dimensional entry serves as both Key and Value for every head.** There are no weights like MLA's W<sup>UK</sup> and W<sup>UV</sup> that expand Key and Value; each head's Query is multiplied with the entry directly (Figure 15).
 
 ### HCA: 128 tokens into one
 
@@ -476,7 +476,7 @@ Why the candidate weights are twice as wide shows up in how one entry is built. 
 </AnnotPart>
 <AnnotPart fig="csa-flow/02-overlap-compression" panels="1" yr="0.796-0.948">
 
-**Neighboring entries.** Neighboring entries share half of their source tokens, so information from both sides of a block boundary can be reflected. This is weighted compression, so it does not mean the information is preserved as is, and the first entry has no previous span.
+**Neighboring entries.** Neighboring entries share half of their source tokens, so information from both sides of a block boundary can be reflected. Because it uses weighted compression, the original tokens are summarized into the entry, and the first entry has no previous span.
 
 </AnnotPart>
 </Annot>
@@ -717,9 +717,9 @@ Putting the five models together again, each generation cut a different factor.
 
 Precision also went down from generation to generation. Going from BF16 to FP8 and then FP4 roughly halved storage, and then halved it again, even for the same structure.
 
-The costs that remain are also clear. First, the **local KV cache** stays at a fixed size once the last 128 positions are filled, and its share grows as the per-token growth shrinks. Second, there is the **cost of picking positions**. In the right chart of Figure 1, most of what the sparse models read is search keys. Third, compression, selection, and CED's replay involve **approximation**. Compression and selection are part of the structure the models are trained with, while replay is an approximation in how prefill is run. Either way, MHA-level quality cannot be assumed; quality has to be judged from the evaluations in the reports.
+The costs that remain are also clear. First, the **local KV cache** stays at a fixed size once the last 128 positions are filled, and its share grows as the per-token growth shrinks. Second, there is the **cost of picking positions**. In the right chart of Figure 1, most of what the sparse models read is search keys. Third, compression, selection, and CED's replay involve **approximation**. Compression and selection are part of the structure the models are trained with, while replay is an approximation in how prefill is run. Either way, quality can differ from MHA and must be judged from the evaluations in the reports.
 
-Finally, storage falling to 1/4,400 does not make decode 4,400 times faster. Real speed depends on compute, kernel implementation, memory layout, and batch size.
+Actual decode speed depends on compute, kernel implementation, memory layout, and batch size rather than the storage reduction ratio alone.
 
 ## Sources
 
