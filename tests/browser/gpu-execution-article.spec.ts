@@ -5,7 +5,7 @@ for (const locale of ['ko', 'en']) {
     const prefix = locale === 'en' ? '/en' : '';
     await page.goto(`${prefix}/posts/gpu-execution-and-warp-scheduling/`);
     const prose = page.locator('.prose');
-    await expect(prose.locator('h2')).toHaveCount(7);
+    await expect(prose.locator('h2')).toHaveCount(8);
     await expect(prose.locator('del')).toHaveCount(0);
     await expect(prose).not.toContainText('**');
     for (const range of locale === 'ko' ? ['0~127', '128~255', '0~31', '32~63'] : ['0–127', '128–255', '0–31', '32–63']) {
