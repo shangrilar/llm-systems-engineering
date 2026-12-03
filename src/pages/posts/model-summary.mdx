@@ -6,7 +6,7 @@ description: "Embedding부터 LM Head까지 구성 요소를 연결하고, Atten
 date: 2026-09-10
 ---
 
-[LLM의 전체 구조: 임베딩 층에서 LM Head까지](/posts/embedding-to-lm-head/)에서는 Embedding 층과 LM Head 사이에 디코더 블록을 놓고, 블록의 입력과 출력이 같은 d차원이라는 점을 살펴봤습니다. 이후에는 블록 안으로 들어가 Residual stream과 RMSNorm, Attention, MLP, RoPE, MoE를 차례로 살펴봤습니다. 이번 글에서는 **각각 살펴본 구성 요소를 연결해 모델 전체 흐름을 정리하겠습니다.** 벡터가 어떤 경로를 따라 변하고, 그중 어디에서 토큰 사이의 정보가 합쳐지는지 따라가 보겠습니다.
+임베딩 층에서 출발한 토큰 벡터가 Residual stream, RMSNorm, Attention, RoPE, MLP·MoE를 거쳐 LM Head의 logits에 도달하기까지 각 연산은 어떤 순서와 텐서 형태로 맞물릴까요? 이 장에서는 [임베딩 층에서 LM Head까지](/posts/embedding-to-lm-head/)에서 출발해 분해해 온 구성 요소를 하나의 실행 그래프로 다시 연결하고, 토큰 간 의존성이 발생하는 지점과 실제 최신 모델의 규모를 함께 정리합니다.
 
 ## 모델 전체에서 디코더 블록으로
 
@@ -54,4 +54,6 @@ Core Attention에 들어가기 전까지 RMSNorm과 Q·K·V projection은 토큰
 
 Core Attention 이후에도 서로 다른 토큰 위치의 결과를 합치지는 않습니다. Concat과 출력 projection은 **같은 토큰의 head 결과**를 조합하고, MoE의 Combine은 **같은 토큰의 expert 결과**를 조합합니다. Residual 덧셈도 같은 위치의 벡터끼리 더합니다. 이렇게 계산을 이어가면 블록의 끝에는 다시 각 토큰 위치에 대응하는 d차원 벡터가 남습니다.
 
-모델 전체를 보면 Residual stream이 블록들을 지나 이어지고, Attention과 MLP 또는 MoE의 변환 결과가 여기에 더해집니다. 그 안에서 Core Attention은 토큰 사이의 정보를 결합하고, 나머지 연산은 각 위치의 벡터를 처리합니다. 하드웨어 편에서는 이 흐름을 다시 보면서, 각 계산을 어떻게 병렬로 나누고 데이터를 어디에서 읽고 쓰는지 살펴보겠습니다.
+실제 최신 모델은 이 기본 디코더 블록을 토대로 메모리와 문맥 길이 제약에 맞춰 구조를 확장합니다. 예를 들어 기준 Dense 모델인 **Qwen3.5-9B**(`d = 4,096`, 32층, 어휘 `248,320`)는 24개의 Gated DeltaNet 층과 8개의 Full Attention 층(GQA `h_q = 16, h_kv = 4, d_h = 256`)을 3:1로 배치해 긴 문맥(256K)에서의 **KV 캐시** 부담을 줄였습니다. 기준 MoE 모델인 **Inkling 2 Mini**(`d = 2,304`, 24개 물리 층 / 레이어 루프 포함 48개 실효 층)는 층당 128개 중 Top-8 expert를 활성화해 총 26.4B 파라미터 중 토큰당 3.4B(루프 포함 실효 5.4B)만 계산합니다.
+
+모델 전체를 요약하면 Residual stream이 블록들을 관통하며 이어지고, 토큰 간 정보를 결합하는 Core Attention과 토큰별 표현을 변환하는 MLP·MoE의 결과가 차례로 누적됩니다. 이어지는 하드웨어 편에서는 이 계산 그래프가 실제 GPU(예: **NVIDIA H200 SXM**)의 연산 유닛, HBM 메모리 대역폭, 통신망 제약 위에서 어떻게 실행되고 어디에서 병목을 일으키는지 분석합니다.
