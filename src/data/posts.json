@@ -265,7 +265,7 @@
         "title": "Revisiting the Flow Through the Model",
         "description": "Connect the components from Embedding to the LM Head, review Attention and MLP or MoE, and identify where information is combined across tokens.",
         "published": true,
-        "sourceRevision": "3865141b94bc9b114ec87bef4a7c839d89de6c297f50ec57841ddf68e8cbe182",
+        "sourceRevision": "ac874e45ef776dcc831eae23957a633590aee0a869e54f30ea60d6321fcada7b",
         "translationStatus": "reviewed",
         "reviewNote": "Compared all four sections, 17 paragraphs, emphasis, dimensions, symbols and alt text against the approved Korean source on 2026-09-10. Residual paths, MHA shapes, RoPE placement, masking before Softmax, gated MLP and MoE paths, and token dependencies agree. The revised third heading is retained. Four English figures preserve Korean geometry; web visual review is recorded separately. 2026-09-18: Replaced episode-number references with matching topic/title links or earlier-discussion wording in both languages; surrounding technical content is unchanged. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; the existing note became a caption, and captions for figures 1–3 were newly written in both languages from the article text."
       }
@@ -420,7 +420,7 @@
         "description": "Start with a common computation procedure and indexed executions, then explore threads, blocks, grids, SM assignment, warp scheduling, and latency hiding.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "957dbffd4ecc4c1ea371e2c38a94f2504e4015e5d770728bb1513fb7f239f744",
+        "sourceRevision": "9c2d3164cb6318c22ebb34866fa8643b5d5fd32feea7a4f9d42a81d9aae932a6",
         "reviewNote": "2026-09-12: Korean and English compared across 7 sections, 44 paragraphs, 34 emphases, examples and source links; all 7 figure pairs checked for matching geometry, numbers and translated labels. 2026-09-17: Compared the updated transition paragraph in both languages after inserting the CPU/GPU execution article. Existing article content and figures otherwise unchanged. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; captions newly written in both languages from the figure notes and article text. 2026-10-04: Updated the same production-domain URLs in Korean and English; prose, code, equations, and figures unchanged."
       }
     }
@@ -512,7 +512,7 @@
         "published": true,
         "translationStatus": "reviewed",
         "reviewNote": "Compared all five sections, paragraph flow, emphasis, matrix indices, numerical assumptions, source links and alt text with the approved Korean manuscript on 2026-09-12. Both versions preserve the two-part introduction, revised headings, B300 capacity versus illustrative shared-memory bandwidth distinction, register reuse, resource tradeoffs and buffer dependencies. All five English figures retain the Korean shapes and coordinates; all ten images were visually reviewed. Static assets are checked separately from the body revision. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; captions newly written in both languages from the figure notes and article text. Figure 2 was redrawn with shared primitives (grid, outline).",
-        "sourceRevision": "19138c269af210d091654342259a418aca1d930a51583eb1713473b8d59351bf"
+        "sourceRevision": "2da6dfb75d6b54755173215ac9454d1dc8b8ba225f271e5e1a1cd9c62e953799"
       }
     }
   },
@@ -609,7 +609,7 @@
         "description": "Explore joint accumulation of the Value weighted sum and exponential sum, then follow FlashAttention-2 tiles to complete the output and reduce memory traffic from large intermediate matrices.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "3a13e6b5abcc6aafec43fcb4fd48421d8e8e4214239f26c44d7be8b5307d1c3a",
+        "sourceRevision": "94c44ef08636e8b03f4e57c2eadfa345a0fab0cd8b9e1d48f6483b6388f5fbbc",
         "reviewNote": "2026-09-14: Compared all 4 sections and 5 subsections, paragraph flow, emphasis, inline expressions, numerical examples, source links, alt text and nine step labels against the Korean manuscript. Both versions distinguish FA1 per-tile normalization from FA2 final normalization. Four figure pairs and all nine step pairs preserve geometry, inputs and output values; English font sizes adjusted for longer labels. SVG/PNG files and shared step metadata are checked separately from the body revision. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; captions newly written in both languages from the figure notes and article text. 2026-10-04: Updated the same production-domain URLs in Korean and English; prose, code, equations, and figures unchanged."
       }
     }
@@ -858,7 +858,7 @@
         "description": "Follow Ring and Tree implementations of the same All-Reduce result, and relate communication time to steps, data volume, and physical links.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "8a31edb252a9a94a509650b5f33aeae5f217e0021efd15caecc5595806405a37",
+        "sourceRevision": "c7bd017fef6e3d0884b8e900c79e7636142b866d679aaf1f98c86203f68e31da",
         "reviewNote": "2026-09-19: Compared Korean and English full-vector Ring explanations, fixed A/B/C/D positions, accumulation equations, final Reduce-Scatter ownership, and All-Gather missing-result semantics. All 16 revised interactive frames visually reviewed; frame text bounds and overlaps checked. Tree figures unchanged. This records authoring review, not final user approval. Release scope: the closing Korean/English sentence previews parallelism without linking to an unpublished article. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; captions newly written in both languages from the figure notes and article text."
       }
     }
@@ -887,7 +887,7 @@
         "description": "Replicate a model across GPUs, distribute inputs, and distinguish inference request distribution from training gradient synchronization.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "9faede15cf6cbf8986e47956970fa1ebb7b531f8af7958f29c8373222649ca12",
+        "sourceRevision": "4cfd643e2c9e5db904c6486b12a2d4b6ad1ede7be7fff9a271ec92bc9c70e5a2",
         "reviewNote": "2026-09-19: Compared Korean and English prose, examples, scope, headings, links and all figure labels. DP throughput revision retained; TP follows five matrix figures and the updated activation explanation. Static bilingual SVGs and player data reviewed separately from the body revision; numerical reconstruction and text layout checked. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; captions newly written in both languages from the figure notes and article text."
       }
     }
@@ -928,7 +928,7 @@
         "description": "Partition weight matrices by columns and rows, then connect these partitions in FFN and attention to avoid intermediate communication.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "3e90876dc43248c62c0d79c856c4bff0b9f7ae9124e50b1147bf38ee046fde56",
+        "sourceRevision": "1083c978431ef7aee9c6d3fdb2330e4f47580a8318cc6c26c3c8a5e5190c9501",
         "reviewNote": "2026-09-19: Compared Korean and English prose, examples, scope, headings, links and all figure labels. DP throughput revision retained; TP follows five matrix figures and the updated activation explanation. Static bilingual SVGs and player data reviewed separately from the body revision; numerical reconstruction and text layout checked. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; captions newly written in both languages from the figure notes and article text."
       }
     }
@@ -1040,7 +1040,7 @@
         "description": "Place model layers across GPUs, then split the same batch into microbatches to overlap computation for different inputs.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "09d47e42a22200fb72a99667188fbfa4feb9d55d04fab026ec1a75cc4fc7e052",
+        "sourceRevision": "6507e158f7aed66b0972e4f436cfeffce13ccaf61649ec63c615d5a785c6680f",
         "reviewNote": "2026-09-19: Compared five Korean/English sections and four figures. Added the whole-batch waiting problem before microbatching; checked both new SVGs visually. The existing three figures and later explanations are unchanged apart from figure numbering. Static SVGs reviewed separately from the body revision. Release: removed the matching final link sentence to the unpublished EP article in both languages. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; captions newly written in both languages from the figure notes and article text."
       }
     }
@@ -1108,7 +1108,7 @@
         "description": "First partition the model so the workload can run, then replicate that configuration and adjust GPU placement for latency and throughput.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "6c3f4a941dae0ed569d57961abe00afe818e86cea8b23ea4a25e6591e8ae0f77",
+        "sourceRevision": "bd825851e2314cd3e7912669d04fa4a565162ba55ff3c7a6db253ac7938ffbf6",
         "reviewNote": "2026-09-20: Compared all three Korean/English sections after trimming repeated introductions, source restatements and qualifications. Moved SP/CP to the memory section; preserved group replication, batching and latency/throughput criteria. All three bilingual figure pairs remain unchanged from c8633da, including the reviewed arrow spacing. Authoring review, not final user approval. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; captions newly written in both languages from the figure notes and article text."
       }
     }
@@ -1167,7 +1167,7 @@
         "description": "Follow repeated token generation to see why computation repeats, how the KV cache reuses it, and where output-token selection differs from KV computation.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "d20243a3fda56d65abd296e09605b20f751a25c56eb1c8b9ca039fa54ca41f10",
+        "sourceRevision": "463a8cfc86ab3d3b1815b701b559d38f09c580079c781ca7baaf8b8d455e47c6",
         "reviewNote": "2026-09-20: Final bilingual content and four figure pairs reviewed. Same reviewed generation, recomputation, reuse and KV-boundary sequence. Standalone publication changes only the matching closing link into future-reading guidance for the unpublished Prefill/Decode article. User authorized publication after final verification. 2026-09-20: Restored the matching Prefill and Decode title link for publication; all other content and figures unchanged. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; captions newly written in both languages from the figure notes and article text."
       }
     }
@@ -1198,7 +1198,7 @@
         "description": "Compare Prefill, which processes input tokens together, with Decode, which processes one new token at a time, and examine how token count and weight reuse change GPU bottlenecks.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "44f6e8e8762168d53f63027a84636b44c20547cb4b5413328d7986de217cb190",
+        "sourceRevision": "d9909dd81ef3d308bc11caed1a5d454ad31960b8bfdec0ec8e67520cdea7bbd0",
         "reviewNote": "2026-09-20: Previously reviewed bilingual prose and five figure pairs preserved. Matching final-paragraph links to the newly published Batching and Scheduling article restored in both languages. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; captions newly written in both languages from the figure notes, and the short article figcaptions were removed because captions are now inside the images."
       }
     }
@@ -1228,7 +1228,7 @@
         "description": "Explore the limits of static batching, how batch membership changes between executions, how to check computation and KV space requirements, and why unused reservations make requests wait.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "944c5643d80bfbe4d2838234c162935353691960239b22b01b1974697a768014",
+        "sourceRevision": "f36170345345231b20fa681c7b5d7770823b2442dfce5942536bd78c7786105e",
         "reviewNote": "2026-09-20: Existing reviewed translation preserved. The closing PagedAttention follow-up is now a link in both languages after publication of that article; paragraph content otherwise unchanged. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; captions written from the figure notes and short article figcaptions (removed from the pages)."
       }
     }
@@ -1260,7 +1260,7 @@
         "description": "Allocate KV blocks as needed and compute attention over scattered KV. Learn how block sharing and copy-on-write reduce storage when generating multiple responses from the same input.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "e9ee245be9c1ad32f64bef37894602e503ca4108e1ab7ee2d0493e9b622b5706",
+        "sourceRevision": "176d2aaab303a808ec48348c51bd6652e6953e8dca87c4b34a86265e5b04e561",
         "reviewNote": "2026-09-20: Existing reviewed translation preserved; the next-article link was restored in both languages for the preemption publication. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; the reviewed article figcaptions became the in-image captions and were removed from the pages. Figure 2 was redrawn with shared primitives (cells, curve)."
       }
     }
@@ -1291,7 +1291,7 @@
         "description": "When KV space runs out during generation, pause some requests to reclaim blocks, then resume them from retained token history or KV. Explore how this process delays output.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "ba22b63c5a65136b9e122f66cab6d09fbc5717cba72461997d52e705128a6943",
+        "sourceRevision": "ec5f7bc928cc5e57ee1f78e04c1195213b7cefb0d3747a22a62010fcf370cd84",
         "reviewNote": "2026-09-20: Existing reviewed translation preserved; the follow-up metrics link is restored in both languages. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; the reviewed article figcaptions became the in-image captions and were removed from the pages."
       }
     }
@@ -1322,7 +1322,7 @@
         "description": "Measure one request's waits and overall server throughput, examine output gaps and request latencies hidden by averages, then connect them to goodput: throughput that meets latency targets.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "ef443db4ed3c579a6d1950c9c98150a35c0b2d5202e90a28fb5bdaed3404c827",
+        "sourceRevision": "8a3914fb3026db31c2296bfe8d4a477a97c0e05bb7642d996eb0bdd825093eb1",
         "reviewNote": "2026-09-20: Korean and English compared across six sections and five figures: client receipt boundaries, N-1 intervals, throughput window, average versus gaps, nearest-rank percentiles, goodput and attainment, and load conditions. Bilingual figures visually reviewed. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; the reviewed article figcaptions became the in-image captions and were removed from the pages."
       }
     }
@@ -1410,7 +1410,7 @@
         "description": "Connect advantages computed from rewards with token log-probabilities, then explore probability ratios and clipping for reusing data, and KL regularization for staying close to a reference policy.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "1bb1918710f97e61bf3db3b93eb5f7e8e025bc0c361e32c94a64940413cb184c",
+        "sourceRevision": "13c111e0fd42fa414b8f13feb51de30d18bb7b26673d55ff96cf88b9664ab8be",
         "reviewNote": "Release preparation: Korean and English paragraphs, four figure examples and labels, log-probability derivative, clipped-objective branches, and model comparison roles reviewed together. Removed image footer captions in both languages; diagram content and translation unchanged."
       }
     }
@@ -1440,7 +1440,7 @@
         "description": "Follow how the current query reads a latent KV cache, and see why moving the key projection to the query and the value projection after the weighted sum preserves the result.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "5f883fdfe763558c608f5126d80ae79b6628a7d37fa94681e58cdf2003ec6aeb",
+        "sourceRevision": "1304a1c995eaf4d581237099795d264bc29472f04eee9d37e4da08b4d68f9e3a",
         "reviewNote": "2026-09-27: Compared all six sections, RoPE subsection, four figures and numerical examples. Preserved row-vector notation, content/position score addition, key/value reassociation, fixed-weight absorption, normalization boundaries, and qualified runtime claims."
       }
     }
@@ -1470,7 +1470,7 @@
         "description": "Start with sliding window attention as a form of sparse attention, trace fixed connection patterns and information flow through layers, and distinguish the read range from KV cache storage.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "7986f4f3da5ac2ad860e237d481646bcd4745a04373fb09e57223d44955fca09",
+        "sourceRevision": "88a5b4de1aede611d0c5c2cefe668f704d29894448bea55a9d52eba5dcb881b5",
         "reviewNote": "2026-09-27: Compared all five sections and four figures against Korean. Preserved window boundaries, read sets, 36/21 connection counts, layer-depth paths, receptive-field limits, layer-specific cache retention and qualified runtime claims."
       }
     }
@@ -1500,7 +1500,7 @@
         "description": "Start with GRPO comparisons within a prompt, examine critic predictions and advantages, then connect them to single-rollout learning in SAO and FlashREINFORCE.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "22f1e9a14a33cc2691831cc8d6f67e815318e6a239e2a9ee512f72c3f4ba50ce",
+        "sourceRevision": "369325180a658757b2e13f60d89319de5611e9e18d02e0942ae63ca21debe402",
         "reviewNote": "2026-09-27: P 표기 통일, critic return 예시 단순화, 그룹 의존성 도식 및 SAO/FlashREINFORCE 비교 그림과 한영 본문 대조. Critic V=0.2,0.6,0.4와 A/TD/GAE 계산 한영 동기화. Removed image footer captions in both languages; diagram content and translation unchanged."
       }
     }
@@ -1618,7 +1618,7 @@
         "description": "Follow generated experience to the learner and updated weights back to the inference engine to understand the roles, data, and GPU placement in an LLM RL system.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "8e11eb66881a77f57f3b7b2f8bac5fc75b617e086ea3931dcc6810369ef15e54",
+        "sourceRevision": "ee02fcc9492034e05f10a8eae947fed4b8a360d82bc43f34cdedd590f8967cf7",
         "reviewNote": "Aligned closing paragraph with the combined TITO/R3 next article."
       }
     }
@@ -1646,7 +1646,7 @@
         "description": "Preserve actual token IDs with TITO and reuse the MoE experts selected during generation with R3.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "53b17494e49a1de412a54d00ef30ff6f5991a566b4dd2cb7d939b5c1ddc5a524",
+        "sourceRevision": "fbec8dbf70e432f814b41054e64efecb6aa7cfd7bc5f69e821ad5f7912a5957b",
         "reviewNote": "Aligned bilingual TITO/R3 consolidation and series references for the 16-article sequence."
       }
     }
@@ -1674,7 +1674,7 @@
         "description": "See how quantization reduces generation costs and changes training and inference computation, through shared quantization and BF16 training with FP8 inference.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "8324abee0a54265c560c124a052882d5bd8ef26f8c2e0120102790e3865c8676",
+        "sourceRevision": "f7a99c1a39c3d82042d6499100d7249a3bed615459d25cd215263e573f211472",
         "reviewNote": "Reviewed all four sections, two figures, rounding examples, shared-first order, and Miles v0.1 support boundaries against the Korean source."
       }
     }
@@ -1794,7 +1794,7 @@
         "description": "Explore how to reduce differences caused by computation order, then use probability ratios to account for remaining engine and model-version differences.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "3d402863e0a8f05f2853a8e48440d027a5e66a0ab133d7f3d74d8ee95b94d430",
+        "sourceRevision": "df93c0eb143720dfbda7ea4d7832b99b792585cff1d6ca80f4454390d100b9aa",
         "reviewNote": "Reviewed four sections and three bilingual figures against the Korean source, including rounding, alignment scope, engine/version differences, TIS and PPO clipping. Score Centering excluded."
       }
     }
@@ -1824,7 +1824,7 @@
         "description": "See how published rollout versions advance in asynchronous RL, and when to exclude experience that ages during generation or while waiting in a buffer.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "584748fb42419e9dffa14c4e1a28c9b1b6d450f02f947c81f5573ed49629d85d",
+        "sourceRevision": "c3294aa0c1a1dbce8f5bc3b35fb30621eddb244a278471c99cd40db976aadb28",
         "reviewNote": "Korean and English paragraphs, four figures, examples, terminology, alt text, and source scope reviewed on 2026-09-28."
       }
     }
@@ -1911,7 +1911,7 @@
         "description": "We examine how to reconcile the learner's and inference engine's weight partitions, choose a transfer path, and resume generation with a consistent new policy.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "057e23c34ecfd10c7bfdc4097f6b67b1efac95cbc777f4e2211730c268497803",
+        "sourceRevision": "2a8c28da50876ace8b5e5100a051b362498c0e714d20253cbce7d5daf72e13e8",
         "reviewNote": "Refined the three-stage weight-sync explanation, transfer selection conditions, and requantization example in both languages. Reviewed all figure variants."
       }
     }
@@ -1960,7 +1960,7 @@
         "description": "Follow the key figures from thirteen articles in a 30-minute walkthrough, from learning that changes token probabilities to the system that moves experience and weights.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "912ec038630bc6e3359f674ac729070d54beb2270f9832907521019ce2e04203",
+        "sourceRevision": "ecd4b8f7918c78fc66d1bf8ed8334b57cb178903613737d11888d32ae1614c30",
         "reviewNote": "Compared all eleven sections, twenty-three reused figures and alt text against Korean. Reviewed policy-gradient, critic, OPD, MOPD2 and systems explanations; original figure numbering retained."
       }
     }
@@ -2087,7 +2087,7 @@
         "description": "Explore why models combine fixed-size state with position-indexed KV, the quality and storage trade-offs, and how one token passes through both types of layers.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "52d625a5e6e6175acc496431c2df642ca73466a81cf4e970024313944b43199f",
+        "sourceRevision": "8099bc3806b88e6eb42809ecbfeda902a4af75dfad6c045d4c210513e54072a8",
         "reviewNote": "2026-09-29: Reviewed matching Korean and English prose cuts, retained examples and runtime trade-offs, and unchanged figure references."
       }
     }
@@ -2118,7 +2118,7 @@
         "description": "Trace reading, bypass mixing, and writing from the same input, then examine why mHC constrains repeated mixing and what the wider residual path costs.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "32b1055ff228270553469a7e30c9a7c08ca40093c03dedab1f96af8f2054ad2c",
+        "sourceRevision": "1080552c975795a54b8a87e6c118585a7719d20557fc294dc957fe8a04c34274",
         "reviewNote": "2026-09-28: Compared Korean and English paragraph flow, scope, numeric examples, MathML, emphasis, figure order, alt text and sources. Existing English figures match the shared inputs. GDN/KDA prerequisite links to the Korean draft with an explicit label."
       }
     }
@@ -2178,7 +2178,7 @@
         "description": "Calculate a weighted read over earlier layer outputs, derive its weights with a learned query, and examine the storage and selection trade-off of Block Attention Residuals.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "95c0d0da47b1c8af625ae4e762273c6863289f894a15fd675f0de2f9e92af8ab",
+        "sourceRevision": "4fdf5478c7681adb55cd4875c6eb0844c2588792ad7a9c2f13e1228f47c324cd",
         "reviewNote": "2026-09-28: Compared Korean and English paragraph flow, scope, numeric examples, MathML, emphasis, figure order, alt text and sources. Existing English figures match the shared inputs. GDN/KDA prerequisite links to the Korean draft with an explicit label."
       }
     }
@@ -2208,7 +2208,7 @@
         "description": "Compare KV storage across six layers, follow a new token as its Keys and Values are reused by the next layer, and examine the trade-off between storage and computation.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "a6407686873086c65ab8da73f6760f0c05a2b0126b32d00747f812714e0029e3",
+        "sourceRevision": "01428bd8a331dbe9dcf3f52eccd80ef9d4a4c142b1c3c3797b8a5fd949459326",
         "reviewNote": "2026-09-30: Korean and English paragraphs, examples, math, figure order, alt text, and all bilingual desktop/mobile figures compared against the final Korean source."
       }
     }
@@ -2271,7 +2271,7 @@
         "description": "Compare generation paths and the sources of global and local KV, then connect sparse selection, three reuse modes, sequence compression, and prefill replay.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "acc6314d3eae2be6ca749098116043e6fac35324bd80aaff983e5f6ff22204e8",
+        "sourceRevision": "7d46a6163f49cb084d55a49996bb15742e0c9c1271e537a5df8cf2df57e448a2",
         "reviewNote": "2026-09-30: Korean and English paragraphs, examples, math, figure order, alt text, and all bilingual desktop/mobile figures compared against the final Korean source."
       }
     }

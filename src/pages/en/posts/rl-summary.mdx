@@ -207,3 +207,27 @@ For models requiring requantization, as in the figure, conversion must still fin
 **Token choice → evaluation and learning signals → loss and weight updates → new-weight transfer → the next token choice.** The learning principles in the first half and the systems in the second half together complete this one loop.
 
 See details: [Delivering New Weights to the Inference Engine](/en/posts/rl-weight-sync/)
+
+## RL Design Matrices at a Glance
+
+Building a production LLM RL pipeline requires deciding **algorithm choices** and **system execution axes** together. The two matrices below summarize the key trade-offs covered across this track.
+
+### RL Algorithm Design Matrix
+
+| Algorithm | Advantage / Learning Signal Estimation | Critic Required? | KL & Regularization Character | Best-Fit Tasks |
+|---|---|---|---|---|
+| **PPO (GAE)** | Estimates per-token advantages via GAE combining critic state-value predictions with TD errors | **Yes** (maintains a separate value model/head) | Reference-model KL penalty + symmetric clipping to restrain abrupt policy shifts | Tasks with dense or intermediate rewards, or where fine-grained token-level credit assignment is needed within a single response (RLHF, general instruction following) |
+| **GRPO** | Computes response-level relative advantages from the mean and standard deviation of rewards across a same-prompt group | **No** (saves critic memory and compute) | In-group reward normalization + optional reference KL | Tasks with clear automated outcome rewards (RLVR), such as math, coding, and verifiable reasoning |
+| **DAPO · GSPO** | Builds on group-relative advantages with asymmetric clipping (Clip-Higher), token-level loss aggregation (mitigating length bias), and dynamic sampling (DAPO), or sequence-level importance-ratio clipping (GSPO) | **No** | Removes or relaxes reference KL; preserves exploration entropy and curbs sequence/routing variance | Long-CoT reasoning and large-scale MoE RL where entropy collapse, response length bias, and routing instability are prominent |
+| **OPD (On-Policy Distillation)** | Uses token-level log-probability differences between teacher and student on student-generated contexts as a dense learning signal | **No** (requires teacher forward pass) | Reverse-KL alignment toward the teacher distribution (combinable with task-reward advantages) | Consolidating specialist teacher capabilities, distilling compact students, and preparing stronger starting policies for downstream task-reward RL |
+
+### RL System Design Axis Trade-Offs
+
+| Design Axis | Options | Memory | Throughput (GPU Utilization) | Stability & Operational Considerations |
+|---|---|---|---|---|
+| **GPU Placement** | **Colocated (shared)** vs. **Disaggregated (separate)** | Colocated incurs heavy phase-switch memory pressure (training-state offload & KV cleanup); disaggregated dedicates HBM to each pool | Colocated commits 100% of GPUs per phase with switch overhead; disaggregated overlaps generation and training but idles one side if pool ratios skew | Placement and synchronization are independent axes; disaggregated scaling becomes increasingly favorable on large clusters |
+| **Execution Sync** | **Sync** vs. **Async** | Async adds buffer storage and version metadata for completed and in-flight trajectories | Sync suffers idle gaps from stragglers and sync barriers; async overlaps generation and training to maximize throughput | Sync is strictly on-policy with highest stability; async requires bounded staleness, partial-rollout handling (Retract/Continue), and IS correction |
+| **Compute Precision** | **BF16** vs. **FP8 · FP4** | FP8/FP4 cuts weight/activation memory and weight-sync payload by half or more | Low-precision Tensor Cores and bandwidth savings substantially boost rollout and training throughput | BF16 gives the tightest train–inference agreement; low precision requires matched quantization conventions and TIS correction to contain error drift |
+| **Weight Sync** | **CUDA IPC** vs. **Broadcast · P2P** | IPC shares local GPU memory with minimal extra network buffers; Broadcast/P2P need temporary bucket and reshard buffers | IPC achieves HBM-level ultra-low latency; in disaggregated setups, Broadcast suits small node counts while multi-NIC parallel P2P scales across many nodes | Account for total sync time—FSDP All-Gather, TP·PP·EP resharding, post-transfer requantization, atomic version transition, and KV handling—not just wire transfer |
+
+Algorithms determine **which signal shifts which token probabilities**, and systems determine **how fast and consistently those signals and weights circulate**. Balancing the trade-offs in these two matrices across model architecture, hardware bandwidth, and workload length is the core of LLM RL systems engineering.

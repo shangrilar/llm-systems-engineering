@@ -51,9 +51,28 @@ Total compute per GPU (4 slots) is unchanged, but **preserving per-input layer o
 
 ## Balance remaining waits against microbatch size
 
-Even with microbatches, empty slots—**bubbles**—remain during pipeline warm-up and cooldown. With `p` stages and `m` microbatches, the forward-pass bubble fraction scales roughly as `(p − 1) / (m + p − 1)`.
+Even with microbatches, empty slots—**bubbles**—remain during pipeline warm-up and cooldown. With `p` pipeline stages and `m` microbatches, the GPipe bubble fraction is:
 
-Increasing `m` shrinks the bubble fraction, but slicing a fixed batch too finely lowers per-kernel matrix efficiency and increases boundary transfers and scheduling overhead. Uneven stage runtimes also cap throughput at the slowest stage, so embeddings, output heads, and layers must be balanced for both compute and memory.
+<math display="block" aria-label="GPipe bubble fraction equals (p minus 1) divided by (m plus p minus 1)"><mrow><mtext>Bubble fraction</mtext><mo>=</mo><mfrac><mrow><mi>p</mi><mo>−</mo><mn>1</mn></mrow><mrow><mi>m</mi><mo>+</mo><mi>p</mi><mo>−</mo><mn>1</mn></mrow></mfrac></mrow></math>
+
+With `p = 4`, setting `m = 4` leaves a ~43% bubble, whereas raising `m = 16` cuts it to ~16%. However, because GPipe **finishes the forward pass of all `m` microbatches before starting backpropagation**, each GPU must keep intermediate activations for **all `m` microbatches in memory simultaneously (`O(m)`)**. Growing `m` to shrink the bubble therefore inflates activation memory proportionally; slicing a fixed batch too finely also lowers per-kernel matrix efficiency and increases boundary transfers and scheduling overhead. Uneven stage runtimes likewise cap throughput at the slowest stage, so embeddings, output heads, and layers must be balanced for both compute and memory.
+
+## Modern Training Standards: 1F1B and Interleaved 1F1B
+
+To overcome GPipe's `O(m)` activation-memory bottleneck and further reduce pipeline bubbles, modern large-scale training standardizes on **1F1B (One Forward, One Backward)** and **Interleaved 1F1B** schedules ([Narayanan et al., 2021](https://arxiv.org/abs/2104.04473)):
+
+- **1F1B (One Forward, One Backward)**: Instead of waiting for every microbatch's forward pass to complete, once the warm-up phase fills the pipeline, each GPU **alternates one forward pass and one backward pass**. Because a microbatch's activations are freed as soon as its backward pass finishes, peak activation memory is bounded by **the number of pipeline stages `p` (`O(p)`)** rather than `m`. In large-scale training where `m ≫ p`, this lets you increase `m` to shrink bubbles while keeping activation memory tightly bounded (with the same bubble fraction `(p − 1) / (m + p − 1)` as GPipe).
+- **Interleaved 1F1B**: To lower the bubble fraction itself, each GPU is assigned **`v` virtual stages** in round-robin order rather than one contiguous block of layers (for example, with 8 layers and `p = 4, v = 2`, GPU 0 holds layers 0 and 4, GPU 1 holds layers 1 and 5, and so on). Shortening each virtual stage's execution time to `1 / v` compresses warm-up and cooldown, cutting the bubble fraction by roughly `1 / v`:
+
+<math display="block" aria-label="Interleaved 1F1B bubble fraction is approximately (p minus 1) divided by (v times m plus p minus 1)"><mrow><mtext>Interleaved 1F1B bubble fraction</mtext><mo>≈</mo><mfrac><mrow><mi>p</mi><mo>−</mo><mn>1</mn></mrow><mrow><mi>v</mi><mo>⋅</mo><mi>m</mi><mo>+</mo><mi>p</mi><mo>−</mo><mn>1</mn></mrow></mfrac></mrow></math>
+
+The trade-off is that each microbatch crosses GPU boundaries `v` times more frequently, increasing **boundary P2P communication volume by `v`×**.
+
+| Schedule | Bubble Fraction | Peak Activation Memory | Boundary P2P Communication |
+| :--- | :--- | :--- | :--- |
+| GPipe | `(p − 1) / (m + p − 1)` | `O(m)` | `1×` |
+| 1F1B | `(p − 1) / (m + p − 1)` | `O(p)` | `1×` |
+| Interleaved 1F1B (`v` virtual stages) | `(p − 1) / (v·m + p − 1)` (~`1 / v` reduction) | `O(p)` (slight increase) | `v×` |
 
 In inference, overlapping independent requests across stages similarly improves throughput, though single-request latency does not decrease because each request must still traverse all stages sequentially.
 

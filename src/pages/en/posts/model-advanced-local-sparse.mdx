@@ -6,7 +6,7 @@ description: "Start with sliding window attention as a form of sparse attention,
 date: 2026-09-27
 ---
 
-GQA and MLA shrink per-token KV storage, yet because every query still attends to all past positions, prefill compute grows quadratically with context length (<math aria-label="T^2"><msup><mi>T</mi><mn>2</mn></msup></math>) and decode memory reads grow linearly (<math aria-label="T"><mi>T</mi></math>). **Sparse Attention applies attention to only a subset of past positions**, with **Sliding Window Attention** (SWA)—which reads only nearby positions—as a canonical example.
+In the preceding unit, GQA, MLA, and cross-layer KV sharing (CLA, YOCO, and CED) lowered memory pressure by shrinking per-token storage dimensions or the number of layers that retain KV. Yet as long as every query attends to all past positions, prefill compute still grows quadratically with context length (<math aria-label="T^2"><msup><mi>T</mi><mn>2</mn></msup></math>) and decode memory reads still grow linearly (<math aria-label="T"><mi>T</mi></math>). Rather than shrinking storage dimensions or layer counts, this unit **reduces the number of tokens that attention reads**: applying attention to only a subset of past positions is called **Sparse Attention**, with **Sliding Window Attention** (SWA)—which reads only nearby positions—as its canonical example.
 
 This chapter covers **fixed positional connection rules** that do not depend on token content. Starting from SWA's connectivity, we examine fixed patterns that also attend to distant positions, how the receptive field expands across stacked layers, and the distinction between read range and KV cache retention.
 

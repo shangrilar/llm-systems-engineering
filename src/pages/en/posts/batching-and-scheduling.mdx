@@ -69,6 +69,21 @@ The scheduler can count these tokens because it knows each request's current sta
 
 The upper bar in Figure 3 shows the 7 tokens processed now. Because K/V for B's 6 previously processed positions is already cached, those positions are not added to the new input token count. B's Attention still reads that past KV, however. Because the execution-token budget counts only newly processed positions, Attention's KV reads and actual execution time vary with context length even for the same token count.
 
+### Padding-free 1D token packing
+
+When grouping requests of different lengths into one batch—such as B (1 Decode token) and C (6 Prefill tokens) in Figure 3—fitting them into a 2D matrix of shape `[batch size 2, max length 6]` requires inserting 5 empty padding tokens after B, wasting substantial computation. To avoid this, modern inference engines use <strong>1D token packing (Flattened / Ragged Batch)</strong>, concatenating all current input tokens across requests along a single 1D token axis.
+
+In the example above, B's 1 token and C's 6 tokens are combined without padding into a single contiguous tensor of shape `[7, d]`. Because **linear operations (GEMM)**—such as Q/K/V projections, the output projection, and MLPs—have no cross-token dependencies, **all 7 tokens run in a single matrix multiplication**, maximizing weight reuse. Only **during the Attention stage** does the kernel receive each request's start offset and length metadata (cumulative sequence lengths) so that B's token attends exclusively to B's KV (7 positions) while C's 6 tokens attend exclusively within C's causal range.
+
+### Prefill–Decode interference, Chunked Prefill, and PD disaggregation
+
+Combining Prefill and Decode in the same step under continuous batching introduces a new latency problem. If C's input in the example above were 8,000 tokens instead of 6, B's lightweight 1-token Decode would have to wait until C's long Prefill completes. As a result, ongoing Decode requests streaming responses experience sudden spikes in inter-token latency (**ITL**)—a phenomenon known as **Prefill–Decode interference**.
+
+Modern serving systems mitigate this in two primary ways:
+
+- **Chunked Prefill**: Rather than running a long Prefill in a single step, the scheduler splits it across multiple steps in units of the **execution-token budget** (for example, 512–2,048 tokens). At each step, the engine allocates 1 token for each active Decode request first and fills only the remaining token budget with a Prefill chunk. This bounds per-step execution time, suppresses Decode ITL spikes, and still keeps linear operations in the compute-bound regime.
+- **PD Disaggregation (Prefill–Decode Disaggregation)**: Compute-bound Prefill and memory-bandwidth-bound Decode are separated onto dedicated nodes (or GPUs). Prefill instances compute the prompt's KV cache and transfer it to Decode instances over high-speed interconnects (such as NVLink or RDMA). This structurally eliminates interference from long Prefills on Decode latency and allows each stage to optimize its parallelism strategy and batch size independently.
+
 ### KV retained after execution
 
 In the lower bar of Figure 3, B's 6 existing KV positions plus 1 new input position give 7 positions in total (following the boundary from [Inference and the KV Cache](/en/posts/inference-kv-cache/), KV for the next output token to be selected is computed on the following step). C processes its 6 inputs for the first time, creating KV for 6 new positions. Total KV retained after execution is therefore `7 + 6 = 13` token positions.

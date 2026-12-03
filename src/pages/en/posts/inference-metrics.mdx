@@ -102,6 +102,17 @@ Target attainment is a separate value. In this example, the fraction of complete
 
 Whenever reporting goodput, always state which metrics—TTFT, average TPOT, or an upper bound on individual ITL—define the pass criteria. Even when average TPOT stays within target, long output gaps in individual ITLs can still remain.
 
+## Latency–Throughput curves and SLO-based capacity planning
+
+When designing a production serving cluster, engineers look not at a single operating point, but at **how latency and throughput evolve together as the request arrival rate (load) increases**. Plotting throughput (requests/s or output tokens/s) on the horizontal axis against latency (such as TTFT p95 or ITL p99) on the vertical axis produces a **Latency–Throughput curve**.
+
+At low load, small batches keep the GPU memory-bound so throughput is low, while empty queues hold latency near the model's minimum execution time. As the arrival rate increases, continuous batching improves weight reuse so throughput scales nearly linearly, and latency rises gently as per-step token counts and KV reads grow. Beyond the <strong>knee of the curve</strong> (saturation point), however, throughput plateaus while queueing delay and KV preemptions accumulate rapidly, causing TTFT and tail latency (p95, p99) to climb nearly vertically.
+
+<strong>SLO-based capacity planning</strong> is the process of locating the maximum goodput point on this curve. Drawing the service's latency ceilings (for example, `TTFT p95 ≤ 1s` and `ITL p99 ≤ 50ms`) as horizontal lines, the rightmost point that stays beneath them gives the **maximum goodput** a single GPU (or model replica) can sustain while meeting SLOs.
+
+- **Sizing required instances**: Divide target peak traffic by a single replica's maximum goodput, then add headroom to absorb sudden traffic bursts and avoid preemption thrashing to determine the required number of GPUs or nodes.
+- **Baseline for comparing optimizations**: When evaluating system changes—such as quantization (BF16 → FP8), parallelism (TP/DP), Chunked Prefill, or PD disaggregation—compare not throughput at a single load point, but how far the entire **Latency–Throughput Pareto frontier** shifts toward lower latency and higher throughput.
+
 ## Compare optimizations under the same conditions
 
 Comparing optimizations with these metrics also requires matching the requests and load. Short and long inputs have different prefill costs, while changing output length changes the number of decode iterations and how long KV is retained. Even for the same model, sparse requests and bursts of requests produce different waits.

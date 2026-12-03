@@ -89,6 +89,8 @@ The resources required by the two methods can be distinguished as follows.
 
 Recomputation cost depends on the number of tokens to process and the model's execution efficiency. Swapping cost depends on how much KV must be moved and the available transfer bandwidth between CPU and GPU. Which method is preferable therefore varies with context length, hardware, and how the engine executes work. The [PagedAttention paper](https://arxiv.org/html/2309.06180v1#S4.SS5) compares both methods while considering computation performance and transfer bandwidth together.
 
+To build quantitative intuition, consider recovery time for a 9B model at context length `S = 4,096` (4K) on an **NVIDIA H200 SXM** (989 TFLOPS BF16 Dense, ~64 GB/s theoretical unidirectional PCIe Gen5 ×16 bandwidth). A 32-layer full-MHA model (512 KiB/token KV) holds 2 GiB of KV for a 4K context, so swapping 4 GiB round-trip to and from CPU memory takes **~64 ms** even at theoretical PCIe Gen5 bandwidth (80–100 ms or more at effective bandwidth). By contrast, recomputing the same 4K tokens in a BF16 Prefill pass on the H200 requires roughly `2 × 9B × 4,096 ≈ 73.7 TFLOPs`, corresponding to **~75 ms** of theoretical compute time. Because PCIe Gen5 bandwidth is only ~1/75 of HBM3e (4.8 TB/s), swapping multiple requests concurrently quickly saturates the PCIe link. Moreover, recomputation requires no CPU memory-pool management or transfer synchronization, blends naturally into Chunked Prefill, and can skip cached prefix blocks via Prefix Caching. For these reasons, modern inference engines (such as vLLM V1) have **converged on Recompute as the default preemption recovery strategy** for short and moderate contexts. (Conversely, for models like Qwen3.5-9B whose hybrid + GQA design shrinks per-token KV to 32 KiB, or for ultra-long contexts where `O(S²)` Attention cost surges, KV offloading and restoration become advantageous again.)
+
 ## Output delays from pausing and recovery
 
 Finally, let us follow the recomputation example over time. When B pauses after delivering x0 and x1, its two blocks are released. A receives one of them and continues generating, while B waits to resume without GPU KV.
@@ -103,6 +105,13 @@ The bottom of Figure 5 shows B's outputs as received by the user. After x1, no n
 
 In this example, A's completion creates room for B to resume. More generally, resumption timing depends on total available space as well as the scheduler's priority and token budget.
 
-Preemption lets some requests keep making progress when KV space runs out, but paused requests pay waiting and recovery costs. If preemption happens repeatedly, the engine can fall into a state where it repeatedly recomputes the same history or transfers the same KV while producing almost no new output.
+Preemption lets some requests keep making progress when KV space runs out, but paused requests pay waiting and recovery costs. If preemption happens repeatedly, the engine can fall into a **thrashing** state where it repeatedly recomputes the same history or transfers the same KV while producing almost no new output.
+
+### Victim selection (LIFO) and preventing thrashing
+
+Production engines pair two control mechanisms to reduce preemption cost and prevent thrashing:
+
+- **LIFO (Last-In, First-Out) preemption policy**: When free blocks run short, the scheduler preempts the most recently arrived request with the least progress first. Letting older, near-completion requests finish quickly reclaims all of the blocks they hold. Preempting older requests instead discards a large accumulated KV state, inflating recovery cost and slowing overall completion rate.
+- **Watermark and admission control**: If the scheduler admits a new waiting request the moment preemption frees blocks, memory immediately runs dry again and triggers cascading preemptions. Engines reserve a minimum <strong>watermark</strong> fraction of the free block pool; once free blocks fall below this threshold, admission of new requests pauses so that ongoing requests and preempted requests waiting to resume take priority.
 
 Concurrency alone is therefore not enough to evaluate the health of an inference system. [Inference Metrics: Latency and Throughput](/en/posts/inference-metrics/) defines how to measure wait time until the first output, gaps between outputs, and effective server-wide throughput together.

@@ -48,7 +48,9 @@ As shown in Figure 4, multiple blocks can reside on the same SM simultaneously a
 - **Shared memory**: Shared among threads in the same block to exchange intermediate data such as partial sums. Reading values written by other threads safely requires **synchronization** across threads in the block.
 - **L1 cache**: Hardware-managed cache serving memory accesses across multiple blocks on the same SM, partitioning the unified on-chip memory with shared memory.
 
-An SM's registers, shared memory, and hardware block/thread limits are finite. When resident blocks consume much of these resources, remaining blocks (such as blocks 4–7 in Figure 4) wait until running blocks finish and release their resources. The [number of blocks that can reside per SM](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#execution-configuration-optimizations) is bounded by both resource usage and hardware limits.
+An SM's registers, shared memory, and hardware block/thread limits are finite. When resident blocks consume much of these resources, remaining blocks (such as blocks 4–7 in Figure 4) wait until running blocks finish and release their resources. The ratio of active resident warps to the maximum number of warps an SM supports is called **occupancy**, and the [number of blocks that can reside per SM](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#execution-configuration-optimizations) is bounded by the intersection of resource usage and hardware limits.
+
+Higher occupancy gives the warp scheduler more candidates to choose from, but warp count is not the only axis for hiding latency. **ILP (Instruction-Level Parallelism)**—issuing multiple independent instructions back-to-back within a single thread to keep execution pipelines full—is also a primary mechanism for masking memory and compute latency. Because using more registers per thread to enlarge tiles and raise ILP often delivers higher throughput than forcing 100% occupancy, practical kernel tuning balances occupancy and ILP together.
 
 ## Warps: Executing Instructions Across 32 Threads
 
@@ -78,6 +80,22 @@ Warp scheduling offsets memory access latency: while one warp stalls waiting for
 
 In the top half of Figure 7, while warp A waits on a memory read, the scheduler fills the gap with instructions from ready warps B and D. In the bottom half, all resident warps stall at once, leaving the scheduler unable to issue any new instruction.
 
-Warp A's individual memory wait is identical in both cases, yet executing other warps during that window masks its impact—a mechanism called **latency hiding**. Maximizing GPU utilization therefore requires both sufficient resident warps on each SM (occupancy) and ensuring that eligible warps remain available every cycle.
+Warp A's individual memory wait is identical in both cases, yet executing other warps during that window masks its impact—a mechanism called **latency hiding**. Maximizing GPU execution efficiency therefore requires balancing **occupancy** (keeping enough warps resident on each SM), **ILP** (overlapping independent instructions within each thread), and the availability of eligible warps on every cycle.
+
+## Bottlenecks That Degrade Execution Efficiency: Warp Divergence and Register Spilling
+
+Once warp scheduling and SM resource partitioning are clear, two classic bottlenecks that sharply degrade kernel performance follow directly from the hardware model.
+
+### Warp Divergence: Serializing Conditional Branches
+
+Under the SIMT model, all 32 threads in a warp execute the same instruction together. When threads within the same warp evaluate an `if / else` condition differently, the hardware cannot execute both paths simultaneously, causing **warp divergence**. First, only threads taking the `if` path are active while threads on the `else` path are masked off and wait; next, the `else` path executes while the `if` threads wait, and the two groups reconverge at the end of the branch.
+
+Because the two branch paths execute **serially**, even a single thread diverging within a warp stretches the entire warp's execution time to the sum of both paths. Conversely, when conditions align with warp boundaries (multiples of 32 threads) so that all threads in a warp follow the same path, no divergence penalty occurs.
+
+### Register Spilling: Exceeding Register Limits and Overflowing to Local Memory
+
+Registers are the fastest storage inside an SM, but each thread is constrained by both the hardware ceiling (up to 255 32-bit registers per thread) and the compiler's per-thread register budget chosen to preserve occupancy. When the live local variables or arrays in a kernel exceed this limit, the compiler evicts the overflow to **local memory**, a condition known as **register spilling**.
+
+Despite its name, "local" refers only to thread-private visibility: physically, local memory resides in **off-chip HBM (accessed through the L1 and L2 caches)**, not in on-chip registers. Values that would have been read in a single cycle from a register instead turn into memory load and store instructions with tens to hundreds of cycles of latency, while also consuming L1/L2 cache capacity and HBM bandwidth and severely reducing overall throughput.
 
 Having seen how blocks and warps execute inside an SM, we widen our view to the full program in [How the CPU and GPU Execute Work Together](/en/posts/cpu-gpu-work-execution/), covering asynchronous CPU kernel launches, streams, and events.

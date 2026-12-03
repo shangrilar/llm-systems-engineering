@@ -83,3 +83,15 @@ Layer 3 **uses its own weights to compute a new Query, Key, and Value** from the
 Layer 3 appends k₃ and v₃ to its own KV cache (p₀–p₂), reads p₀–p₃ with q₃, and passes the output to the next layer. Layer 2's state is never converted into KV or copied into layer 3's cache; the two layers connect solely through the residual stream (hidden representation).
 
 When p₄ arrives, layer 2 continues by updating its own S₄, while layer 3 appends a new row to its four-position KV cache. **The current token's representation flows across depth to the next layer, while each layer's memory carries forward across time to the next token in that same layer.**
+
+## Comparing sequence state models
+
+| Architecture | State / Memory Footprint | Training & Prefill Parallelism | Exact Recall | Prefix Caching & Rollback |
+|---|---|---|---|---|
+| Full Attention | Linear in context length `O(T)` (per-position KV rows) | Fully parallel via matrix multiplication (`O(T²)` compute) | Highest (direct lookup of any past position) | Append-only layout makes prefix sharing and trailing-row truncation (rollback) straightforward |
+| Linear Attention | Fixed size `O(1)` (Key×Value state matrix) | Matrix-multiply and chunkwise parallelizable (`O(T)` compute) | Low (additive accumulation causes interference and saturation) | In-place state overwrite → requires checkpoints or recomputation for rollback |
+| DeltaNet · GDN · KDA | Fixed size `O(1)` (decay & delta-corrected state matrix) | Chunkwise parallel kernels utilize Tensor Cores | Medium-high (selective forgetting and error correction greatly improve over plain accumulation) | In-place state overwrite → requires checkpoint management for rollback and branching |
+| SSM · Mamba | Fixed size `O(1)` (input-dependent selective state) | Parallel scan and SSD (matrix multiplication) for parallel training and prefill | Medium-high (gated selective retention/forgetting; limited on ultra-long exact lookup) | In-place state overwrite → requires checkpoint management for rollback and branching |
+| Hybrid (e.g., Qwen3.5-9B) | Fixed state + `O(T)` KV in selected layers (3:1 ratio cuts KV slope to 1/4) | State layers (chunkwise) and attention layers each run in parallel | High (periodic Full Attention layers restore exact long-range retrieval) | Runtime must dual-manage append-only KV layers and checkpointed state layers |
+
+So far, KV reduction and sharing, sparse and compressed attention, and linear-state and hybrid architectures have all addressed how past token information is stored and read along the **sequence (horizontal) axis**. Yet another axis governing model expressivity and training stability is the **depth (vertical) axis**, along which a single token's representation flows from layer to layer. Starting with [HC and mHC](/en/posts/model-advanced-hc-mhc/) in the next unit, we examine architectures that widen, constrain, and selectively read this depthwise residual path.

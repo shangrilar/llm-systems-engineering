@@ -85,6 +85,15 @@ The connections in Figure 4 show which KV participates in attention. Rather than
 
 Even when storage is scattered, the mathematical meaning of attention stays identical. Attention computes weights from inner products between the current Q and all valid keys across the three blocks and combines V with those weights, yielding **attention over the request's full valid context**. In this way, block-based memory management connects directly to actual kernel execution.
 
+### Trade-offs in choosing block size
+
+In real serving engines, the number of tokens stored in a single block represents a trade-off between memory efficiency and kernel performance:
+
+- **Small blocks (e.g., 1–4 tokens)**: Reduce unused space left in a request's last block (internal fragmentation, averaging roughly `block size / 2` tokens) and provide finer granularity for shared-prefix reuse described below. However, representing the same context length requires more block-table entries—increasing metadata overhead—and forces the Attention kernel to issue frequent, short scattered HBM reads, hurting memory coalescing and GPU compute efficiency.
+- **Large blocks (e.g., 16–64 tokens)**: Shrink the block table and place multiple tokens' KV contiguously within each block, improving HBM read efficiency and Attention kernel throughput. On the other hand, when many requests are short, a larger fraction of slots in the last block goes unused.
+
+To balance these factors, modern serving engines such as vLLM typically default to a block size of **16 tokens** (or 32 tokens), keeping internal fragmentation within a few percent while maintaining high Attention kernel efficiency.
+
 ## Share common KV across responses
 
 So far, separate requests B and C have held their own KV. Now consider **generating multiple responses from the same input**: two candidate answers to one prompt.
@@ -101,7 +110,13 @@ In the lower half of Figure 5, P0 holds KV for p0 through p3, and P1 holds KV fo
 
 In causal attention, the entire preceding context determines each position's K/V, so KV can be shared only for a prefix whose token sequence matches from the beginning of the context. What is shared is the storage for common KV; once subsequent inputs and Q diverge across responses, each response computes attention with its own Q and context.
 
-Here we consider multiple responses that start together from the same input. A later article on prefix caching will examine how to find a shared prefix in a separately arriving request and reuse existing KV.
+Here we consider multiple responses that start together from the same input. The same block-sharing principle extends directly across separate requests arriving at different times.
+
+### Cross-request prefix reuse: Automatic Prefix Caching
+
+In production services, **separate requests very often share an identical prefix**—such as multi-thousand-token system prompts, few-shot examples, earlier turns in multi-turn conversations, or repeated tool-call histories in agentic workflows. Managing KV in fixed-size blocks allows the engine to reuse existing physical blocks instead of recomputing Prefill for that shared prefix every time.
+
+**Automatic Prefix Caching** (as in vLLM) indexes the physical block pool by computing a hash key for each full block from `(hash of the previous block + token ID sequence of the current block)`. Because causal attention guarantees identical KV whenever the token sequence matches from position 0, when a new request arrives, the engine skips Prefill for the prefix whose block hashes match and maps those existing physical blocks directly into the request's block table. **RadixAttention** (as in SGLang) goes a step further by organizing shared prefixes in a Radix Tree and evicting least-recently-used (LRU) leaf blocks when the cache fills. Both approaches retain blocks whose reference count drops to 0 until free pool capacity is needed, dramatically cutting **TTFT and Prefill compute** for repeated long prompts.
 
 ## Split shared blocks when a write is needed
 

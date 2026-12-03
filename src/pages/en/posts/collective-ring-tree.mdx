@@ -42,18 +42,21 @@ Each GPU forwards one chunk per step, completing All-Reduce in six logical steps
 
 GPUs 1→0 and 3→2 reduce concurrently, then GPU 2→0 completes the full sum at the root (GPU 0), followed by two reverse broadcast steps. Although four steps is fewer than Ring's six, **every step transmits the full array**, and a single tree concentrates traffic on the root (GPU 0). In practice, NCCL splits data across two complementary binary trees—a **Double Binary Tree**—to balance load across internal nodes ([NCCL Double Binary Tree](https://developer.nvidia.com/blog/massively-scale-deep-learning-training-nccl-2-4/)).
 
-## Comparing Steps and Data Volume
+## Balancing Step Count and Transfer Volume: The α-β Communication Cost Model
 
-With `p` GPUs and an input array of `M` bytes per GPU, an evenly partitioned Ring All-Reduce has the following cost:
+Let `p` be the number of GPUs, `M` the input array size in bytes per GPU, `α` the per-step startup latency, and `B` the unidirectional link bandwidth (giving a per-byte transfer time of `β = 1 / B`). Collective execution time can then be modeled quantitatively using the **α-β communication cost model**.
 
-```text
-Steps = 2(p − 1)
-Total bytes sent per GPU = 2(p − 1)M / p   (same for bytes received)
-```
+An evenly partitioned **Ring All-Reduce** executes `2(p − 1)` steps, with each GPU sending and receiving `M / p` bytes per step:
 
-For `p = 4`, each GPU sends `1.5M` and receives `1.5M`. Even as `p` grows, per-GPU traffic converges to `2M` (bandwidth-optimal), making Ring **highly bandwidth-efficient for large messages**. However, because step count grows as `O(p)`, per-step startup latency accumulates and hurts performance when `p` is large and messages are small.
+<math display="block" aria-label="Ring All-Reduce time T_ring equals 2(p minus 1) alpha plus 2((p minus 1) over p)(M over B)"><mrow><msub><mi>T</mi><mtext>ring</mtext></msub><mo>=</mo><mn>2</mn><mo>(</mo><mi>p</mi><mo>−</mo><mn>1</mn><mo>)</mo><mi>α</mi><mo>+</mo><mn>2</mn><mfrac><mrow><mi>p</mi><mo>−</mo><mn>1</mn></mrow><mi>p</mi></mfrac><mfrac><mi>M</mi><mi>B</mi></mfrac></mrow></math>
 
-Tree keeps step count at `O(log p)`, giving it the advantage in **latency-bound regimes with many GPUs or small messages**. Production libraries split messages into smaller pipelined chunks and dynamically pick between Ring, Tree, or switch-offloaded algorithms (such as NVLS) based on message size and node count.
+For `p = 4`, each GPU sends `1.5M` and receives `1.5M`. Even as `p` grows, the bandwidth term converges to `2M / B` (bandwidth-optimal), making Ring the most efficient choice for saturating link bandwidth in **large-message regimes** (such as synchronizing tens to hundreds of megabytes of gradients during training). However, because the latency term `2(p − 1)α` grows linearly with `p`, startup latency accumulates and hurts performance when `p` is large and messages are small.
+
+**Tree All-Reduce** (assuming a pipelined Double Binary Tree) reduces the step count to logarithmic scale, with cost approximated by:
+
+<math display="block" aria-label="Tree All-Reduce time T_tree is approximately 2 log base 2 of p times alpha plus 2(M over B)"><mrow><msub><mi>T</mi><mtext>tree</mtext></msub><mo>≈</mo><mn>2</mn><msub><mi>log</mi><mn>2</mn></msub><mi>p</mi><mo>⋅</mo><mi>α</mi><mo>+</mo><mn>2</mn><mfrac><mi>M</mi><mi>B</mi></mfrac></mrow></math>
+
+Because Tree's latency term `2 log₂(p) · α` grows much more slowly, it excels in **latency-bound regimes where `p` is large or `M` is small so `α` dominates** (such as small activation All-Reduces in inference Tensor Parallelism). For example, on an **H200 SXM** 8-GPU node (900 GB/s bidirectional NVLink, 450 GB/s unidirectional), raw transfer time (`M / B`) for messages of a few to tens of kilobytes is only nanoseconds, so microsecond-scale `α` dominates and Tree is faster; above tens of megabytes, the `M / B` bandwidth term dominates and Ring wins. Production libraries split payloads into smaller pipelined chunks and dynamically pick among Ring, Tree, and switch-offloaded algorithms (such as NVLS) based on message size and node count.
 
 ## Distinguishing Logical Neighbors from Physical Links
 
@@ -62,5 +65,7 @@ Ring and Tree describe logical transfer schedules, not physical cabling. Transfe
 [![A logical ring can run over a physical shared-switch topology.](/images/collective-ring-tree/en/04-logical-physical.png)](/images/collective-ring-tree/en/04-logical-physical.png)
 
 When multiple logical transfers share a physical link, they divide its bandwidth, so changing the GPU ordering within a ring can alter achieved throughput ([NCCL topology-aware collectives](https://developer.nvidia.com/blog/fast-multi-gpu-collectives-nccl/)). In practice, rather than hard-coding an algorithm, let NCCL automatically choose among Ring, Tree, and NVLS for the detected topology and message size ([NCCL algorithm settings](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html#nccl-algo)). Also note that floating-point addition is not strictly associative, so different reduction orders between Ring and Tree can produce slight differences in the least significant bits.
+
+On 8-GPU nodes equipped with **NVSwitch** (such as an **H200 SXM** 8-GPU node with 900 GB/s NVLink), collectives can go a step further with **NVLS (NVLink SHARP)** in-network reduction. Whereas Ring and Tree perform all additions on the GPUs themselves—requiring multiple round trips between GPUs and switches—NVLS lets each GPU send its data to NVSwitch over a multicast path so that **compute units inside the switch perform the reduction directly and broadcast the result to all GPUs simultaneously**. This cuts GPU-to-switch round trips and frees GPU compute resources, improving both effective bandwidth and latency for large intra-node All-Reduces.
 
 With multi-GPU communication mechanics and collectives in place, the [next article](/en/posts/data-parallelism/) begins tracing how these primitives power real LLM parallelism strategies (**DP, TP, SP, CP, PP, and EP**).

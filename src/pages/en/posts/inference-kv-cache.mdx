@@ -54,7 +54,20 @@ Current attention = Attention(new Q, [past K, new K], [past V, new V])
 
 The brackets indicate that past and current K/V are accessed together. With caching, only the new input position passes through each layer's computation, skipping repeated work at past positions. **Instead, attention at the new position must read past K/V from memory.** In other words, the KV cache trades memory capacity and read bandwidth for avoiding recomputation of past positions.
 
-The size of this storage depends heavily on the model's attention architecture. For example, our reference model **Qwen3.5-9B** uses a hybrid architecture with Gated DeltaNet in 24 of its 32 layers and **Full Attention in only 8 layers**, applying GQA with `h_kv = 4` and `d_h = 256` in those Full Attention layers. In BF16 (2 bytes), one token's K/V in a single Full Attention layer occupies `2 × 4 × 256 × 2 = 4 KiB`, totaling **32 KiB** per token across all 8 layers. Retaining a single 128K-token (131,072) context takes about **4 GiB**—one-quarter of the 16 GiB it would require if all 32 layers used Full Attention. On an **NVIDIA H200 SXM** (141 GB HBM3e), even after loading ~18 GB of BF16 weights, over 100 GB remains available for the KV cache; yet as concurrent requests and context lengths grow, this space directly sets the upper bound on concurrency.
+The size of this storage is determined by the model's attention architecture and context length. Let `L_full` be the number of Full Attention layers, `h_kv` the number of KV heads per layer, `d_h` the head dimension, `bytes` the element size (2 bytes for BF16, 1 byte for FP8), and `S` the context length. The KV cache footprint for a single request is given by:
+
+<math display="block" aria-label="KV cache memory equals 2 times L_full times h_kv times d_h times bytes times S"><mrow><mtext>KV memory</mtext><mo>=</mo><mn>2</mn><mo>×</mo><msub><mi>L</mi><mi>full</mi></msub><mo>×</mo><msub><mi>h</mi><mi>kv</mi></msub><mo>×</mo><msub><mi>d</mi><mi>h</mi></msub><mo>×</mo><mi>bytes</mi><mo>×</mo><mi>S</mi></mrow></math>
+
+The leading factor of `2` accounts for storing both Key and Value tensors. Even among models of roughly ~9B parameters, this footprint varies dramatically with the attention architecture. Our reference model, **Qwen3.5-9B** (`d = 4,096`), uses Gated DeltaNet in 24 of its 32 layers and places **Full Attention in only 8 layers**, while applying GQA (`h_kv = 4`, `d_h = 256`) to those Full Attention layers. Comparing it against an equivalent 32-layer dense model using standard MHA (`h_kv = 32`, `d_h = 128`) in BF16 (2 bytes) yields the following contrast:
+
+| Metric (BF16, 2 bytes) | Qwen3.5-9B (Hybrid + GQA) | Equivalent 32-Layer Dense MHA |
+| --- | --- | --- |
+| Full Attention layers (`L_full`) | 8 layers (+ 24 Gated DeltaNet layers) | 32 layers |
+| KV heads × head dim (`h_kv × d_h`) | `4 × 256 = 1,024` | `32 × 128 = 4,096` |
+| KV size per token | `2 × 8 × 1,024 × 2 =` **32 KiB** | `2 × 32 × 4,096 × 2 =` **512 KiB** |
+| Single 128K (131,072) context KV | **~4 GiB** | **~64 GiB** |
+
+The per-token KV size differs by **16×** (4× fewer Full Attention layers × 4× smaller total KV head dimension). On an **NVIDIA H200 SXM** (141 GB HBM3e), loading ~18 GB of BF16 weights leaves over 100 GB available for the KV cache. An equivalent dense MHA model consumes 64 GiB for a single 128K-context request, limiting concurrency to just 1–2 requests, whereas Qwen3.5-9B uses only ~4 GiB per request (plus a small, fixed-size recurrent state for its DeltaNet layers), allowing 16× as many long-context requests to reside in the same HBM simultaneously. As concurrency and context lengths grow, this KV cache footprint directly sets the upper bound on serving capacity.
 
 ## The boundary between token selection and KV computation
 

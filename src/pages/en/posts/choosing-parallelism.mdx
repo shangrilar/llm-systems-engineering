@@ -6,9 +6,9 @@ description: "First partition the model so the workload can run, then replicate 
 date: 2026-09-18
 ---
 
-Choosing a parallelism strategy for a given set of GPUs follows a three-step workflow: **(1) partition the model so the target workload fits in memory and runs, (2) replicate that minimal runnable unit to scale throughput, and (3) tune the split-versus-replication ratio to match latency/throughput targets and the interconnect topology**.
+Choosing a parallelism strategy for a given set of GPUs follows a three-part principle: **(1) partition the model so the target workload fits in memory and runs, (2) replicate that minimal runnable unit to scale throughput, and (3) tune the split-versus-replication ratio to match latency and throughput targets**.
 
-We walk through this decision process using Dense-model inference combining TP and DP.
+First, we verify this principle through three figures combining TP and DP for Dense-model inference; then we summarize hierarchical topology mapping across all six parallelism axes and apply a practical four-step placement procedure to our reference models.
 
 ## First, make room to run the workload
 
@@ -39,9 +39,33 @@ Whether to deploy four GPUs as **TP 2 × DP 2** or **TP 4 × DP 1** depends on w
 
 The right comparison metric is therefore not a single isolated number, but **maximum sustained throughput that meets the target latency SLA (including tail latency) under identical model, precision, and context-length conditions**.
 
-Grounding this in concrete hardware and model scales makes the rule of thumb clear:
+## Hierarchical Topology Mapping: Parallelism Axes and Hardware Domains
 
-- **Models that fit comfortably on one GPU**: **Qwen3.5-9B** (~18 GB in BF16) fits weights plus large KV caches on a single **H200 SXM** (141 GB HBM3e, 900 GB/s NVLink). To maximize throughput, replicate as `TP 1 × DP 8`; apply TP 2–4 inside intra-node NVLink only when strict low-latency targets require it.
-- **Large models and MoE models**: For models exceeding one GPU or MoE architectures like **Inkling 2 Mini** (26.4B total, **128 experts per layer**, Top-8), the standard hierarchical layout **keeps high-frequency collectives (TP, EP) inside the fast intra-node NVLink (900 GB/s) domain**, while scaling lower-frequency or P2P dimensions (**DP, PP**) across nodes ([topology considerations in Ring and Tree](/en/posts/collective-ring-tree/)).
+On real multi-node clusters, the guiding principle is hierarchical mapping: **place high-frequency, latency-sensitive parallelism axes on the highest-bandwidth internal interconnects**, and push lower-frequency or easily overlapped axes outward to inter-node networks ([topology considerations in Ring and Tree](/en/posts/collective-ring-tree/)). The table below summarizes the communication profile and recommended hardware domain for all six parallelism axes covered in this series.
 
-Ultimately, parallelism design is an iterative loop of **making it fit → replicating → tuning the split/replica ratio against SLA**, re-measuring memory, latency, and throughput bottlenecks after every configuration change.
+| Parallelism Axis | Primary Communication Pattern | Communication Frequency | Recommended Hardware Domain | Primary Resource Reduced |
+| --- | --- | --- | --- | --- |
+| **[TP](/en/posts/tensor-parallelism/) (Tensor)** | All-Reduce (or Reduce-Scatter + All-Gather) | 2× per layer (after Attention & MLP; 4× including backward) | **Intra-node NVLink** (H200 8-GPU, 900 GB/s) | Model weights, KV cache (head split), single-request latency |
+| **[SP](/en/posts/sequence-parallelism/) (Sequence)** | All-Gather + Reduce-Scatter (paired with TP) | 2 pairs per layer (around Norm & Residual regions) | **Intra-node NVLink** (same domain as TP group) | Activation memory in non-linear regions (Norm & Residual) |
+| **[EP](/en/posts/expert-parallelism/) (Expert)** | All-to-All (Dispatch & Combine) | 2× per MoE layer (forward pass) | **Intra-node NVLink** first (hierarchically extended over fast IB/RoCE for massive MoE) | MoE expert weights and optimizer states |
+| **[CP](/en/posts/context-parallelism/) (Context)** | Ring P2P Send/Recv or All-Gather (KV exchange) | 1× per Attention layer (overlapped with compute) | **Intra-node NVLink** or high-speed **inter-node IB/RoCE** | Ultra-long-context Attention activations and KV cache |
+| **[PP](/en/posts/pipeline-parallelism/) (Pipeline)** | P2P Send/Recv (stage-boundary activations & gradients) | 1× per microbatch at stage boundaries (no intra-layer comm) | **Inter-node IB/RoCE** (low bandwidth demand) | Per-layer weights, local-layer KV cache, per-layer activations |
+| **[DP·FSDP](/en/posts/data-parallelism/) (Data)** | None in inference / All-Reduce (DDP) or All-Gather + Reduce-Scatter (FSDP) in training | 0× in inference / 1× per step (DDP) or per-layer overlapped prefetch (FSDP) | **Inter-node IB/RoCE** (outermost scaling axis) | Inference throughput scaling / training batch scaling (FSDP shards parameters, gradients, optimizer states) |
+
+The core rule is **matching bandwidth tiers to communication frequency**. Nearly an order-of-magnitude bandwidth and latency gap separates **NVIDIA H200 SXM (900 GB/s bidirectional intra-node NVLink)** from inter-node InfiniBand/RoCE fabrics. Keeping TP and SP (which require per-layer synchronization) and EP (which drives dense All-to-All traffic) anchored inside the intra-node NVLink domain—while scaling latency-tolerant PP, DP, and FSDP across nodes—minimizes communication bottlenecks.
+
+## Four-Step Placement Decision Procedure and Reference Model Examples
+
+Given a model, workload, and cluster specification, the standard procedure for choosing a parallelism layout proceeds in four steps:
+
+1. **Check memory fit**: Sum weights at the target precision (BF16, FP8, etc.), KV cache for the target context length and batch size (inference) or activations, gradients, and optimizer states (training), plus communication buffers, and compare against single-GPU HBM capacity (**141 GB** on H200 SXM). If the workload fits comfortably on one GPU, skip unnecessary model splitting and go straight to replication (Step 4).
+2. **Place TP and EP on intra-node high-speed links**: If the workload exceeds one GPU or requires strict low-latency SLOs (TTFT, TPOT), partition first within a single 8-GPU NVLink domain (900 GB/s). For Dense models, size TP (paired with SP in training) to align with GQA KV head counts and matrix shapes; for MoE models, distribute per-layer experts across intra-node EP.
+3. **Extend with CP and PP for long contexts and ultra-large models**: When context lengths reach hundreds of thousands to 1M tokens and Attention activations/KV cache strain intra-node memory, add CP to shard the sequence. When total model size exceeds a single 8-GPU node (1,128 GB aggregate HBM3e), add PP across inter-node IB/RoCE boundaries to divide stages.
+4. **Replicate across remaining GPUs with DP/FSDP and tune SLO-based Goodput**: Replicate the runnable unit finalized in Steps 1–3 across all remaining GPUs with DP (or FSDP in training when memory reduction is needed). Finally, measure effective throughput meeting target SLOs (TTFT, TPOT, and tail latency)—**Goodput**—to fine-tune the balance between TP/EP size and replica count.
+
+Applying this four-step procedure to our two reference models on an **H200 SXM 8-GPU node** yields concrete deployment plans:
+
+- **Qwen3.5-9B (Dense hybrid ~9B, ~18 GB in BF16)**: In Step 1, ~18 GB of BF16 weights fits easily on a single H200 SXM (141 GB) with over 100 GB left for KV cache. Because only 8 of its 32 layers use Full Attention (GQA 16:4), even a single 128K-token context requires only ~4 GiB. For throughput-oriented serving, skip Steps 2–3 and deploy the 8-GPU node as **TP 1 × DP 8**. Apply **TP 2–4** inside intra-node NVLink aligned with the GQA KV head count (e.g., `TP 2 × DP 4` or `TP 4 × DP 2`) only when strict single-request low-latency SLOs demand it.
+- **Inkling 2 Mini (MoE 26.4B total / 3.4B physical active · 5.4B effective active, 128 Experts Top-8)**: Its ~53 GB of total BF16 weights fits on a single H200 SXM (141 GB) in Step 1, so small-scale, short-context serving starts with single-GPU replication (**DP 8**). However, moving to **large-batch serving, 1M ultra-long contexts, or training** quickly saturates single-GPU memory and bandwidth with 128 experts' weights/optimizer states and massive activations/KV cache. In Step 2, place **EP (e.g., EP 8, 16 experts per GPU)** inside the 8-GPU NVLink domain to keep expert weights and All-to-All traffic on high-speed links; in Step 3, combine **CP** to shard 1M-sequence Attention memory; and in Step 4, scale **DP·FSDP** outward across a multi-node cluster.
+
+Ultimately, parallelism design is a hierarchical decision chain—**verify memory fit → intra-node NVLink (TP·SP·EP) → long-context and multi-node scaling (CP·PP) → outermost replication (DP·FSDP) and SLO-based Goodput validation**—re-calibrated through profiling whenever the model architecture, context length, or SLO target changes.

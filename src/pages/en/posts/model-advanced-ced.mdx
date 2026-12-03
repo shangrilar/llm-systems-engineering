@@ -109,3 +109,16 @@ Bounded replay accepts this difference in exchange for reducing the remaining de
 After selecting the first output, the selected token becomes a new input and passes through both the encoder and decoder. Each layer updates its local state, and decoder global KV produced from E at the new position is also appended.
 
 Together, the three articles establish clear points of comparison. CLA asks how many layers read the same KV. YOCO asks whether shared KV can be prepared without past outputs from the later layers. CED asks what state is required by its encoder-based global path and the decoder’s own local path. To decide which computation can be skipped, we must identify not only the scope of reuse but also <strong>who must produce the state needed later</strong>.
+
+## Comparing six KV reduction and sharing architectures
+
+| Method | Compression / Sharing Axis | KV Storage Characteristics | Prefill & Decode Characteristics | Core Trade-off |
+|---|---|---|---|---|
+| MHA | None (baseline) | Full KV per layer and per head (`L × h_q` pairs) | Standard attention path; highest decode HBM read volume | Maximum representational freedom vs. highest KV memory and bandwidth cost |
+| MQA · GQA | Fewer KV heads within a layer | KV reduced by factor `h_kv / h_q` | Simple to implement; proportional decode KV read savings (standard kernel compatible) | Larger sharing groups save more memory vs. constrained per-head expressivity |
+| MLA | Intra-layer low-rank latent projection (+ decoupled RoPE) | Stores only per-token latent vector `d_c` + shared RoPE Key | Prefill expands for FlashAttention; Decode absorbs projections to cut bandwidth | High compression while retaining expressivity vs. higher dot-product FLOPs and kernel complexity on the absorbed path |
+| CLA | Reuse KV across adjacent layers (e.g., CLA2, CLA3) | Reduced by number of producer layers (`1/2`, `1/3`, etc.) | Consumer layers omit K/V projections and writes; per-layer Q and attention remain | Cache savings proportional to layer ratio vs. lower depthwise expressivity from fixed earlier-layer KV |
+| YOCO | Front/back model split (single Global KV + front local/state) | One Global KV bank + fixed-size front-layer state (sharply lowers `O(T)` slope) | Prefill can skip back-half (cross-decoder) computation for past positions | Major cache and TTFT savings vs. all back layers depending on a single front-half output |
+| CED | Causal Encoder Global KV + per-layer Decoder Local KV (+ CSA2) | Shared Global KV + per-layer SWA Local KV (can pair with encoder sequence compression `m`) | Indexer reuse (Full, Reindex, Reuse); prefill requires bounded replay over recent segment | Balances long-range and recent context while cutting compute vs. bounded-replay approximation error and architectural complexity |
+
+The six architectures examined so far reduce KV cache footprint and generation cost along the head-count, vector-dimension, and cross-layer axes. As long as attention still attends to every past token position, however, attention compute and read volume continue to grow with sequence length. In the next unit, [Local and Sparse Attention](/en/posts/model-advanced-local-sparse/), we move beyond shrinking or sharing KV and **reduce the set of token positions that attention reads**.

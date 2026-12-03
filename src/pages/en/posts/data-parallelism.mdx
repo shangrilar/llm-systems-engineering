@@ -34,6 +34,25 @@ Figure 2 shows a weight starting at `10` with local gradients `2` and `6` on two
 
 In practice, [PyTorch DDP](https://docs.pytorch.org/docs/2.14/generated/torch.nn.parallel.DistributedDataParallel.html) does not wait for the entire backward pass to finish before communicating—it groups gradients into buckets and **overlaps backward computation with All-Reduce communication**. When micro-batch sizes differ across GPUs or loss reduction conventions vary, gradient weighting must be adjusted accordingly.
 
+## Reducing Memory Redundancy with ZeRO and FSDP
+
+Standard DDP duplicates the full model weights, gradients, and optimizer states on every GPU. Training a model with `Ψ` parameters using mixed-precision Adam requires BF16 weights (`2Ψ`), BF16 gradients (`2Ψ`), and FP32 master weights plus first and second moments (`12Ψ`), totaling `16Ψ` bytes of model states per GPU. For example, **Qwen3.5-9B** (`Ψ ≈ 9B`) needs only ~18 GB for inference weights, yet its training model states reach ~144 GB—exceeding a single **H200 SXM** (141 GB) before even counting activations.
+
+As seen in the [previous article](/en/posts/collective-ring-tree/), All-Reduce decomposes into **Reduce-Scatter** followed by **All-Gather**. **ZeRO (Zero Redundancy Optimizer)** ([Rajbhandari et al., 2020](https://arxiv.org/abs/1910.02054)) and PyTorch **FSDP (Fully Sharded Data Parallel)** split All-Reduce into those two phases and shard redundant model states across `N` GPUs, cutting per-GPU model-state memory by up to `1 / N`:
+
+- **ZeRO Stage 1 (Optimizer state sharding)**: After backpropagation, instead of a full All-Reduce, a **Reduce-Scatter** aggregates only each GPU's assigned `1 / N` slice of averaged gradients. Each GPU stores and updates only its shard of optimizer states, then broadcasts updated weights via **All-Gather**. Optimizer memory drops by `1 / N`, while total communication stays at `2Ψ`, the same as standard DDP.
+- **ZeRO Stage 2 (+ Gradient sharding)**: Gradients are aggregated to their owning GPUs via Reduce-Scatter as soon as they are computed, and non-owned gradients are immediately freed. Both optimizer states and gradients shrink by `1 / N`, still with `2Ψ` total communication.
+- **ZeRO Stage 3 / FSDP (+ Parameter sharding)**: Weights themselves are sharded `1 / N` across GPUs. Just before computing each layer in the forward pass, GPUs temporarily reconstruct its weights via **All-Gather** (`Ψ`) and discard them afterward; in the backward pass, they reconstruct weights again via **All-Gather** (`Ψ`) to compute gradients and aggregate them with **Reduce-Scatter** (`Ψ`). All model-state memory shrinks by `1 / N`, at the cost of an extra forward All-Gather that raises per-step communication by 1.5× to `3Ψ`.
+
+| Method | Sharded per GPU | Model-State Memory per GPU (Mixed-Precision Adam) | Per-Step Communication per GPU |
+| :--- | :--- | :--- | :--- |
+| Standard DDP | None (full replication) | `2Ψ + 2Ψ + 12Ψ = 16Ψ` | `2Ψ` (All-Reduce) |
+| ZeRO Stage 1 | Optimizer states | `2Ψ + 2Ψ + 12Ψ / N` | `2Ψ` (Reduce-Scatter + All-Gather) |
+| ZeRO Stage 2 | Optimizer + Gradients | `2Ψ + (2Ψ + 12Ψ) / N` | `2Ψ` (Reduce-Scatter + All-Gather) |
+| ZeRO Stage 3 / FSDP | Optimizer + Gradients + Parameters | `16Ψ / N` | `3Ψ` (All-Gather × 2 + Reduce-Scatter) |
+
+In ZeRO Stage 3 and FSDP, prefetching the next layer's weight All-Gather concurrently with the current layer's computation—and overlapping backward Reduce-Scatter with computation—hides much of the additional `1Ψ` communication overhead.
+
 ## Increasing Throughput by Dividing Inputs
 
 **DP scales throughput**: completed requests per unit time in inference, and tokens processed per step in training.

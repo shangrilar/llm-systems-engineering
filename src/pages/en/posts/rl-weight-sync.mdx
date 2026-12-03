@@ -10,9 +10,16 @@ import RLFigure from '../../../components/RLFigure.astro';
 
 Once the training engine updates policy weights, those weights must be delivered back to the inference engine so subsequent rollouts run on the new policy. This is **weight sync**, the second arrow in the system map of [How an LLM RL System Fits Together](/en/posts/rl-system-architecture/).
 
-The cost of weight sync is never just pure network copy time. It spans three stages: **prepare** (reconciling parallel partitions and formats between trainer and inference), **transfer** (sending weights over a path matched to the network topology), and **resume** (completing requantization, existing-request handling, and KV updates before opening traffic to the new policy).
+The total latency of weight sync spans much more than pure network copy time. It adds together three stages: **prepare** (FSDP All-Gather and TP·PP·EP resharding to reconcile parallel partitions and formats between learner and inference), **transfer** (moving weights over a path matched to GPU placement and interconnect—CUDA IPC, Broadcast, P2P, or Checkpoint/Delta), and **resume** (completing requantization, existing-request handling, and KV updates before opening traffic to the consistent new policy).
 
-## Adapting the same weights to different partitions
+## Reconciling Parallel Partitions: FSDP All-Gather and TP·PP·EP Resharding
+
+Because training and inference engines optimize for different objectives, they typically run under different parallelism layouts. Training commonly shards parameters across data-parallel ranks with FSDP/ZeRO-3 to save memory, or combines 3D parallelism (TP·PP·DP) with MoE expert parallelism (EP) for large models. Inference, by contrast, often selects a smaller TP degree or an independent EP layout for low decode latency and high KV-cache efficiency.
+
+Two preparation costs therefore arise before weights can be transferred:
+
+- **FSDP/ZeRO-3 All-Gather cost**: When parameters are sharded across training GPUs, `All-Gather` must first reconstruct complete tensors (or inference shard units). Because gathering the entire model at once would overflow training GPU memory, tensors or layers are reconstructed sequentially.
+- **TP·PP·EP Resharding cost**: When row/column split axes (TP), pipeline stage boundaries (PP), or MoE expert placements (EP·ETP) differ between training and inference, shards must be rearranged and tensor names, fused-weight layouts, and quantization scale metadata must be matched to the inference engine’s conventions.
 
 Represent a single weight tensor as a 4×4 matrix with elements 1–16 to track where each piece moves. Training GPU 0 holds the two left columns and GPU 1 holds the two right columns, while inference GPU 0 needs the two top rows and GPU 1 needs the two bottom rows.
 
@@ -20,47 +27,61 @@ Represent a single weight tensor as a 4×4 matrix with elements 1–16 to track 
 
 For the first row `[1, 2, 3, 4]` needed by inference GPU 0, `[1, 2]` sits on training GPU 0 while `[3, 4]` sits on training GPU 1. Copying either training GPU’s memory wholesale cannot form that row; pieces must be gathered from multiple GPUs and rearranged into the layout the inference engine expects. This repartitioning is called **resharding**.
 
-Production models often use different parallel layouts for training and inference—spanning tensor parallelism (TP), MoE expert parallelism (EP), and intra-expert tensor parallelism (ETP). Miles’s Megatron path gathers TP, ETP, and EP shards tensor by tensor and streams them sequentially, avoiding any need to fit the entire model on a single GPU at once. [Miles v0.1.0 weight-conversion code](https://github.com/radixark/miles/tree/v0.1.0/miles/backends/megatron_utils/update_weight)
+Production implementations follow this same principle. For example, Miles’s Megatron path gathers TP, ETP, and EP shards tensor by tensor and streams them sequentially, avoiding any need to hold the entire model on a single GPU at once. [Miles v0.1.0 weight-conversion code](https://github.com/radixark/miles/tree/v0.1.0/miles/backends/megatron_utils/update_weight)
 
-Tensor names, fused-weight layouts, data types, and quantization metadata must also match the inference engine’s conventions. Because the quantized values and scales from [Using Quantization in RL](/en/posts/rl-quantized-training/) are paired data, the numeric arrays must be transferred together with their matching scales and partition metadata.
+Because the quantized values and scales from [Using Quantization in RL](/en/posts/rl-quantized-training/) are paired data, the numeric arrays must be transferred together with their matching scales and partition metadata.
 
-## Grouping transfers and overlapping preparation
+## Overlapping Preparation and Transfer with Bucket Pipelining
 
-Launching a separate transfer call for every small tensor accumulates communication overhead. A **bucket** groups multiple tensors or tensor shards into an appropriately sized transfer unit to amortize call overhead.
+Launching a separate transfer call for every small tensor accumulates communication kernel launch and synchronization overhead. A **bucket** groups multiple tensors or shards into an appropriately sized transfer unit to amortize call overhead.
 
-As shown at the bottom of Figure 1, pipelining bucket 2’s preparation while bucket 1 is in flight cuts sequential wait time. Realized gains depend on extra buffer memory and contention over shared memory and network bandwidth.
+As shown at the bottom of Figure 1, pipelining bucket 2’s All-Gather and resharding while bucket 1 is in flight significantly cuts sequential wait time. Realized gains depend on extra HBM available for temporary bucket buffers and contention over memory and network bandwidth.
 
-Larger buckets reduce call count at the cost of delaying the first transfer and using more temporary memory, whereas smaller buckets start earlier at the cost of higher per-call overhead. Bucket size is therefore tuned to match the model size and parallel layout.
+Larger buckets reduce call count at the cost of delaying the first transfer and using more temporary memory, whereas smaller buckets start earlier at the cost of higher per-call overhead. Bucket size is therefore tuned to match the model size, available HBM, and parallel layout.
 
 Inference weight sync transfers only the model weights needed for subsequent generation, distinct from checkpointing, which also persists optimizer states for resuming training.
 
-## Broadcast, P2P, and disk-delta paths
+## Transfer Path Spectrum Across Placement and Interconnects
 
-Miles v0.1 provides broadcast, P2P, and disk-delta as transfer paths for disaggregated deployments. The figure below compares the memory and storage tiers weights traverse in each path.
+How weights physically move falls into four patterns depending on **GPU placement (Colocated vs. Disaggregated)** and **inter-node interconnect topology**.
+
+| Transfer Path | GPU Placement | Mechanism | Strengths & Bottlenecks |
+|---|---|---|---|
+| **CUDA IPC / Local Copy** | Colocated (shared) | Training and inference processes on the same physical GPU share weights via CUDA IPC handles or local memory | Zero network traffic, HBM-bandwidth ultra-low latency; incurs training-state offload and KV-cache cleanup overhead |
+| **NCCL Broadcast** | Disaggregated (separate) | Distributes prepared buckets across all inference ranks via an NCCL collective group | Simple on a shared GPU fabric and effective at small node counts; single-sender and collective bandwidth limits at large multi-node scale |
+| **P2P / RDMA** | Disaggregated (separate) | Multiple training senders push required shards directly into target inference GPU memory in parallel | Aggregates multi-NIC bandwidth when both training and inference span multiple nodes; requires managing sender CPU staging or conversion cost |
+| **Checkpoint / Disk-delta** | Disaggregated (separate) | Writes full checkpoints or byte deltas relative to a prior snapshot to shared storage; inference patches and reloads | Works without a direct GPU fabric and overlaps patching with generation; incurs disk I/O, compression, and reload costs |
+
+Figure 2 compares the memory and storage tiers traversed by the three network and storage paths used in disaggregated deployments (Broadcast, P2P, and Disk-delta).
 
 <RLFigure id="rl-15/02-weight-transfer-paths" alt="Broadcast distributes prepared tensors through an NCCL communication group and applies them to the target shards. Miles P2P passes weights from training GPUs through model conversion and pinned buffers on the sender CPU, then writes through RDMA to registered inference GPU addresses. Disk-delta sends byte changes relative to a previous checkpoint through shared storage, patches the checkpoint, and loads it onto GPUs." />
 
-**Broadcast** distributes prepared weights to participants in an NCCL communication group. Each receiving inference rank applies the weights to its own parallel shard, with source and group topology determined by the parallel layout.
+- **Broadcast** distributes prepared weights to participants in an NCCL communication group, and each receiving inference rank applies them to its own parallel shard. It is the default choice on a shared GPU fabric (NVLink/IB) with few nodes.
+- **P2P** delivers required shards directly to their target destinations. In Miles’s P2P implementation, weights from training GPUs are applied to a model copy in sender CPU memory to convert them into the inference layout, staged through pinned host buffers, and written via RDMA directly into registered weight addresses on target inference GPUs. Because the preceding layout conversion **passes through sender CPU memory** even though RDMA writes directly into remote GPU memory, parallel transfer bandwidth and sender CPU conversion time must be evaluated together. [Miles P2P documentation](https://github.com/radixark/miles/blob/v0.1.0/docs/advanced/p2p-weight-transfer.md), [sender code](https://github.com/radixark/miles/blob/v0.1.0/miles/backends/megatron_utils/update_weight/update_weight_from_distributed/p2p.py), [SGLang receiver code](https://github.com/sgl-project/sglang/blob/cb05a44f35a7c9e27e46d74112cc841ca674ef43/python/sglang/srt/model_loader/remote_instance_weight_loader_utils.py)
+- **Disk-delta** encodes byte-level changes relative to a previous snapshot over shared storage, patches a matching base checkpoint on the receiver, and reloads it onto GPUs. Because it is a byte-level patch rather than a mathematical difference (`W_new − W_old`), the base version must match exactly to reconstruct the new state; file reception and patching overlap with active generation, pausing generation only right before GPU reload. [Miles disk-delta code](https://github.com/radixark/miles/blob/v0.1.0/miles/backends/megatron_utils/update_weight/update_weight_from_distributed/delta.py)
 
-**P2P** delivers required shards directly to their target destinations. In Miles’s implementation, weights from training GPUs are applied to a model copy in sender CPU memory to convert them into the inference layout, staged through pinned host buffers, and written via RDMA directly into registered weight addresses on target inference GPUs. Thus, although RDMA writes directly into remote GPU memory, the preceding layout-conversion and staging stage **passes through sender CPU memory.** Total cost must therefore be evaluated across parallel transfer bandwidth, sender CPU conversion and staging time, and receiver post-processing. [Miles P2P documentation](https://github.com/radixark/miles/blob/v0.1.0/docs/advanced/p2p-weight-transfer.md), [sender code](https://github.com/radixark/miles/blob/v0.1.0/miles/backends/megatron_utils/update_weight/update_weight_from_distributed/p2p.py), [SGLang receiver code](https://github.com/sgl-project/sglang/blob/cb05a44f35a7c9e27e46d74112cc841ca674ef43/python/sglang/srt/model_loader/remote_instance_weight_loader_utils.py)
+In Miles v0.1’s own measurements, P2P was slower than broadcast on a single node due to sender CPU preparation cost, but became increasingly advantageous as both training and inference scaled across multiple nodes thanks to aggregated multi-sender bandwidth and selective shard transfer. [Miles v0.1, §4.2–4.3](https://arxiv.org/abs/2609.08368)
 
-**Disk-delta** encodes byte-level changes relative to a previous snapshot, transfers them over shared storage, patches a matching base checkpoint on the receiver, and reloads the result onto GPUs. Because it is a byte-level patch rather than a mathematical difference (`W_new − W_old`), the receiver’s base version must match exactly to reconstruct the new state. [Miles disk-delta code](https://github.com/radixark/miles/blob/v0.1.0/miles/backends/megatron_utils/update_weight/update_weight_from_distributed/delta.py)
+## Theoretical Lower Bounds for Weight Sync on Reference Hardware and Models
 
-Even small parameter updates can yield varying bit-level changes and compression ratios, alongside storage, read, patch, and reload costs. This path overlaps file reception and local checkpoint patching with active generation, pausing generation only right before reloading the GPU weights.
+To build quantitative intuition for pure transfer time relative to preparation and requantization costs, let us compute the theoretical weight-sync lower bounds for **Qwen3.5-9B** and **Inkling 2 Mini** on our reference GPU, the **NVIDIA H200 SXM**.
 
-Supported transfer paths depend on the training backend (such as Megatron or FSDP) and GPU placement; shared-GPU deployments where training and inference alternate on the same devices can use local copies or IPC (inter-process memory sharing).
+> **Quantitative Calculation: Theoretical Lower Bounds for Weight Sync on H200 SXM**
+>
+> - **Interconnect bandwidth assumptions**: Intra-node NVLink **900 GB/s** bidirectional (**450 GB/s** unidirectional); inter-node 400GbE / NDR InfiniBand **~50 GB/s unidirectional per NIC**.
+> - **Payload sizes**: Dense **Qwen3.5-9B** is **~18 GB** in BF16 and **~9 GB** in FP8. MoE **Inkling 2 Mini** activates only 3.4B parameters per token at inference time, but weight sync must update every expert—requiring all **26.4B total parameters** (**~52.8 GB** in BF16, **~26.4 GB** in FP8).
+>
+> | Model · Precision | Payload | Intra-node NVLink (450 GB/s unidir.) | Inter-node 1× 400GbE/IB (~50 GB/s) | Inter-node 8-NIC Parallel P2P (~400 GB/s) |
+> |---|---|---|---|---|
+> | **Qwen3.5-9B (BF16)** | ~18 GB | **~40 ms** | **~360 ms** | **~45 ms** |
+> | **Qwen3.5-9B (FP8)** | ~9 GB | **~20 ms** | **~180 ms** | **~23 ms** |
+> | **Inkling 2 Mini (BF16, 26.4B)** | ~52.8 GB | **~117 ms** | **~1,056 ms (1.06 s)** | **~132 ms** |
+> | **Inkling 2 Mini (FP8, 26.4B)** | ~26.4 GB | **~59 ms** | **~528 ms** | **~66 ms** |
 
-## Choosing a transfer method for the environment
+These lower bounds highlight two clear system design implications:
 
-The choice depends on model size together with **the number of nodes on each side and the available communication paths**.
-
-| Method | When to consider it first |
-|---|---|
-| Broadcast | Default on a shared GPU fabric, especially with few nodes |
-| P2P | Both training and inference span multiple nodes |
-| Disk-delta | No direct GPU fabric, or full-weight transfer volume is a concern |
-
-In the Miles paper, P2P was slower than broadcast on a single node, while its advantage grew as both training and inference scaled across multiple nodes. On small deployments, sender CPU preparation dominates, whereas multi-node setups benefit from aggregated multi-sender bandwidth and selective shard transfer. [Miles v0.1, §4.2–4.3](https://arxiv.org/abs/2609.08368)
+1. **Why bucket pipelining matters**: Over NVLink or multi-NIC links, even a 26.4B model’s pure transfer floor drops to roughly 0.1 seconds. If FSDP All-Gather and TP/EP resharding finish sequentially before transmission starts, preparation time easily swamps pure transfer time. Overlapping preparation and transfer at bucket granularity is essential to bring realized sync latency down toward the theoretical floor.
+2. **Pre-transfer quantization vs. post-transfer requantization**: Transmitting in FP8 halves the wire payload relative to BF16—saving roughly 528 ms for Inkling 2 Mini over a single NIC. Conversely, sending BF16 and requantizing into the low-precision kernel format on the receiving inference GPUs gives up wire-volume savings in exchange for lower sender conversion overhead, leaving post-transfer requantization latency on the receiver.
 
 ## Resuming generation with the new weights
 
@@ -88,6 +109,6 @@ Frequent weight transfers keep the generator closely aligned with the latest pol
 
 Transferring a large model after every short training update can make weight sync slower than the update itself. Sync cost share and the optimal transfer path must therefore be determined empirically for the given training compute, model size, and node topology.
 
-Performance measurement must include not only network bytes transferred, but also resharding and format conversion, data movement, application and post-processing, confirmation and resumption, and first-request latency from KV recomputation. If faster raw network transfer fails to speed up end-to-end RL steps, check whether the bottleneck shifted to another stage.
+Performance measurement must include not only network bytes transferred, but also All-Gather, resharding, and format conversion, actual data movement, requantization and application, synchronization-barrier confirmation, and first-request latency from KV recomputation. If faster raw network transfer fails to speed up end-to-end RL steps, check whether the bottleneck shifted to another stage.
 
 Once the new weights take effect on the inference engine, the next cycle of experience generation begins. Next, [LLM RL in Review: From Token Choices to the System Loop](/en/posts/rl-summary/) connects the entire flow—from token choices and learning signals to the closed system loop.

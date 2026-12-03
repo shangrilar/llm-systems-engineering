@@ -6,7 +6,7 @@ description: "Compare KV storage across six layers, follow a new token as its Ke
 date: 2026-09-29
 ---
 
-[MQA and GQA](/en/posts/model-advanced-mqa-gqa/) reduced per-token KV storage by letting multiple Query heads within a layer share the same Keys and Values. Even so, every layer still generates and stores its own separate KV.
+[MQA and GQA](/en/posts/model-advanced-mqa-gqa/) share KV across multiple Query heads within a layer, and [MLA](/en/posts/model-advanced-mla-computation/) compresses a layer's Keys and Values into a low-dimensional latent vector to cut per-token KV storage. Yet intra-layer reductions alone still leave every layer generating and storing its own separate KV.
 
 Cross-Layer Attention (CLA) extends sharing across layers. **If subsequent layers reuse the Keys and Values produced by an earlier layer, the number of layers that produce and store KV drops directly.** Each layer still computes its own Query independently, while only selected layers produce Keys and Values. This article examines how cross-layer sharing affects KV storage versus actual computation, and the trade-offs of widening the sharing range.
 

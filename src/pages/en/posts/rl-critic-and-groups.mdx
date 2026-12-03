@@ -16,7 +16,9 @@ In LLM RL, methods for constructing a baseline fall along two main axes: **compa
 
 A simple starting point is to use the outcomes of other generated responses as the baseline. **GRPO (Group Relative Policy Optimization)** generates multiple responses to the same question and compares their rewards. Here, we use the basic outcome-only setup, which evaluates only at the end of a response. [DeepSeekMath §4.1](https://arxiv.org/html/2402.03300v3#S4.SS1)
 
-Suppose we generate four responses to one question and receive rewards of `[1, 1, 0, 0]`. These four responses form one group. Their mean is 0.5, and their population standard deviation is 0.5. We subtract the mean from each reward and divide by the standard deviation. Subtracting the mean reveals whether the outcome was better or worse than the baseline, and dividing by the standard deviation expresses that difference in units of the group scores’ spread.
+Suppose we generate four responses to one question and receive rewards of `[1, 1, 0, 0]`. These four responses form one group. Their mean is 0.5, and their population standard deviation is 0.5. We subtract the mean from each reward and divide by the standard deviation. Subtracting the mean reveals whether the outcome was better or worse than the baseline, and dividing by the standard deviation expresses that difference in units of the group scores’ spread. Adding a small constant ε to the denominator for numerical stability gives GRPO’s group-normalized advantage formula:
+
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block" aria-label="Advantage A hat i for the i-th response equals reward r i minus the mean of group rewards divided by the standard deviation of group rewards plus epsilon."><mrow><msub><mover><mi>A</mi><mo>^</mo></mover><mi>i</mi></msub><mo>=</mo><mfrac><mrow><msub><mi>r</mi><mi>i</mi></msub><mo>−</mo><mi mathvariant="normal">mean</mi><mo>(</mo><mo>&#123;</mo><msub><mi>r</mi><mi>j</mi></msub><mo>&#125;</mo><mo>)</mo></mrow><mrow><mi mathvariant="normal">std</mi><mo>(</mo><mo>&#123;</mo><msub><mi>r</mi><mi>j</mi></msub><mo>&#125;</mo><mo>)</mo><mo>+</mo><mi>ϵ</mi></mrow></mfrac></mrow></math>
 
 <RLFigure id="rl-03/02-group-relative-advantage" alt="Four responses generated for the same question receive rewards of 1, 1, 0, and 0. Normalizing with a mean of 0.5 and a population standard deviation of 0.5 gives +1, +1, -1, and -1. Each response’s generated tokens use the advantage shared by that response." />
 
@@ -27,6 +29,17 @@ Assigning the same A to every generated token in a response is an approximation 
 Responses to other questions are not mixed into this group mean. Instead of comparing absolute scores directly across easy and difficult problems, the group isolates which responses were relatively better for the same question. Standard deviation definitions and normalization conventions vary across implementations.
 
 If all four responses succeed or all four fail, subtracting the mean yields 0 for every response and the standard deviation is 0. With numerical handling such as adding a small ε to the denominator, this relative reward signal becomes 0, and some implementations exclude such groups from training. However, if separate KL regularization or teacher distillation terms are combined, their gradients still remain.
+
+### Practical Extensions of GRPO: DAPO and GSPO
+
+Large-scale reasoning model training widely adopts variants that address the limitations of vanilla GRPO.
+
+- **DAPO (Decoupled Clip and Dynamic Sampling Policy Optimization)** directly targets two bottlenecks. First, **Clip-Higher** decouples PPO’s symmetric clipping interval `[1 − ε, 1 + ε]` into an asymmetric interval `[1 − ε_low, 1 + ε_high]` with a wider upper bound ε_high. Under a symmetric bound, low-probability exploratory tokens quickly hit the upper clip as soon as their probability rises slightly, cutting off their gradients and causing entropy to collapse; relaxing the upper bound preserves room for exploration. Second, **Dynamic Sampling** filters out zero-variance groups (prompts where all responses are correct or all are incorrect) from the batch and continues sampling until a target number of groups with valid relative reward differences are collected, mitigating gradient vanishing.
+- **GSPO (Group Sequence Policy Optimization)** shifts the unit of the importance ratio from individual tokens to whole sequences. GRPO computes a sequence-level advantage but multiplies it by token-level probability ratios; on long responses or **MoE (Mixture-of-Experts)** models where active experts vary from token to token, the variance of individual token probability ratios can spike and destabilize training. GSPO defines a length-normalized sequence-level importance ratio so that clipping and updates match the sequence-level reward structure.
+
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block" aria-label="GSPO sequence-level importance ratio s i of theta equals the ratio of current policy sequence probability to old policy sequence probability raised to the power of 1 over response length."><mrow><msub><mi>s</mi><mi>i</mi></msub><mo>(</mo><mi>θ</mi><mo>)</mo><mo>=</mo><msup><mrow><mo>(</mo><mfrac><mrow><msub><mi>π</mi><mi>θ</mi></msub><mo>(</mo><msub><mi>o</mi><mi>i</mi></msub><mo>|</mo><mi>q</mi><mo>)</mo></mrow><mrow><msub><mi>π</mi><mi mathvariant="normal">old</mi></msub><mo>(</mo><msub><mi>o</mi><mi>i</mi></msub><mo>|</mo><mi>q</mi><mo>)</mo></mrow></mfrac><mo>)</mo></mrow><mfrac><mn>1</mn><mrow><mo>|</mo><msub><mi>o</mi><mi>i</mi></msub><mo>|</mo></mrow></mfrac></msup></mrow></math>
+
+Because this ratio corresponds to the geometric mean of token-level probability ratios, importance correction aligns with the sequence-level reward granularity and converges stably even on MoE architectures and long reasoning responses.
 
 ## A Critic Predicts Future Outcomes
 
@@ -56,16 +69,18 @@ The critic itself must also be trained. In this example, we use the subsequently
 
 Thus, saying “the critic determines PPO’s advantages” is a somewhat abbreviated description. The critic provides the predictions needed for comparison. A is obtained by putting both the actual rewards and those predictions into the advantage calculation.
 
+In practice, PPO implementations rarely rely solely on the return observed all the way to the end; instead, they widely use **GAE (Generalized Advantage Estimation)**, which estimates advantages by accumulating one-step prediction errors known as **TD (Temporal Difference) errors** δₜ. [GAE paper](https://arxiv.org/abs/1506.02438)
+
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block" aria-label="The TD error delta t at step t equals reward r t plus discount factor gamma times next state value V of s t plus 1 minus current state value V of s t."><mrow><msub><mi>δ</mi><mi>t</mi></msub><mo>=</mo><msub><mi>r</mi><mi>t</mi></msub><mo>+</mo><mi>γ</mi><mi>V</mi><mo>(</mo><msub><mi>s</mi><mrow><mi>t</mi><mo>+</mo><mn>1</mn></mrow></msub><mo>)</mo><mo>−</mo><mi>V</mi><mo>(</mo><msub><mi>s</mi><mi>t</mi></msub><mo>)</mo></mrow></math>
+
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block" aria-label="The GAE advantage A hat t GAE equals the sum for l from 0 to T minus t minus 1 of gamma lambda to the power of l times delta t plus l."><mrow><msubsup><mover><mi>A</mi><mo>^</mo></mover><mi>t</mi><mi mathvariant="normal">GAE</mi></msubsup><mo>=</mo><munderover><mo>∑</mo><mrow><mi>l</mi><mo>=</mo><mn>0</mn></mrow><mrow><mi>T</mi><mo>−</mo><mi>t</mi><mo>−</mo><mn>1</mn></mrow></munderover><msup><mrow><mo>(</mo><mi>γ</mi><mi>λ</mi><mo>)</mo></mrow><mi>l</mi></msup><msub><mi>δ</mi><mrow><mi>t</mi><mo>+</mo><mi>l</mi></mrow></msub></mrow></math>
+
+Here, γ is the discount factor for future rewards, and λ controls how far forward subsequent TD errors are summed. Setting λ = 0 uses only the immediate one-step prediction error δₜ, which lowers variance at the cost of higher bias from critic error; setting γ = λ = 1 matches the fully observed return minus V(sₜ), reducing bias at the cost of higher variance.
+
 <details>
-<summary>Going further: from one-step prediction changes to GAE</summary>
+<summary>Going further: walking through a GAE calculation with the example response</summary>
 
-Instead of using only the return observed all the way to the end from each point, we can also use the prediction at the very next point. We compare the current prediction with **the reward just received + the reward predicted to remain in the next state**. This difference is called the **TD (Temporal Difference) error**, written δ (delta). A is the advantage used in the policy loss; δ is a one-step prediction error used to compute that A.
-
-```text
-TD error δₜ = reward just received + γ × V of the next state − V of the current state
-```
-
-γ is the discount factor that determines how much to account for future rewards. Setting γ = 1, as in the example, gives the following three calculations.
+With γ = 1 in the earlier example (predictions 0.2 at P, 0.6 at P + u, 0.4 at P + u + b, and final reward 1), the per-step TD errors are:
 
 ```text
 δ₁ = 0 + 0.6 − 0.2 = +0.4
@@ -75,12 +90,7 @@ TD error δₜ = reward just received + γ × V of the next state − V of the c
 
 The final 0 means that the response has genuinely terminated and no further rewards will arrive. By contrast, when a sequence is cut off by a length limit or execution pause (truncation), the remaining future value is not zeroed out; it is bootstrapped using V of the next state.
 
-**GAE (Generalized Advantage Estimation)**, widely used with PPO, estimates advantages by accumulating these TD errors from subsequent points. It uses the current error as is, then weights more distant errors by γλ, then (γλ)², and so on. λ controls how far into the future the errors are taken into account. [GAE paper](https://arxiv.org/abs/1506.02438)
-
-Setting both γ and λ to 1 here lets us simply sum the subsequent errors. A₃ is 0.6, A₂ is −0.2 + 0.6 = 0.4, and A₁ is 0.4 − 0.2 + 0.6 = 0.8. These are the same results we obtained earlier by subtracting each V from the final return. The TD error just after choosing b is −0.2, but A₂ becomes +0.4 when the later error of +0.6 is included. This distinguishes comparing against a one-step prediction from incorporating later outcomes. With λ = 0, later TD errors are not added: the current δ itself is used as an advantage estimate.
-
-This equality holds under the special condition of a fully observed response with γ = λ = 1. In general GAE, γ and λ are tuned below 1 to trade off bias and variance in the estimate, so the critic’s prediction quality during training directly affects advantage accuracy.
-
+Setting λ = 1 as well simply sums the subsequent errors, giving A₃ = 0.6, A₂ = −0.2 + 0.6 = 0.4, and A₁ = 0.4 − 0.2 + 0.6 = 0.8—the same values obtained earlier by subtracting each V from the final return. The TD error right after choosing b is −0.2, but incorporating the later error of +0.6 makes A₂ equal +0.4. This illustrates the difference between comparing against a one-step prediction and folding in subsequent outcomes; in general GAE, γ and λ are tuned below 1 to trade off estimation bias and variance.
 
 </details>
 

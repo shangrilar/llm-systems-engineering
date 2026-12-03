@@ -6,7 +6,9 @@ description: "Trace reading, bypass mixing, and writing from the same input, the
 date: 2026-09-28
 ---
 
-In [Residual Connections and RMSNorm](/en/posts/residual-and-rmsnorm/), the basic connection adds the current computation's result to the previous representation, accumulating it in the same vector. While exchanging information across tokens is a question of attention and context structure, **how a single token's representation is propagated and preserved through model depth** is a question of the residual path. Hyper-Connections (HC) widen the residual stream into multiple paths and learn read, bypass-mixing, and write connections, while mHC constrains repeated bypass mixing to prevent signal blow-up.
+Up to this point, the advanced model track—spanning KV reduction and sharing, sparse and compressed attention, linear states, and [Hybrid Models](/en/posts/model-advanced-hybrid/)—has optimized how information is stored and exchanged across tokens along the **sequence (horizontal) axis**. From this unit onward, we shift focus to the **depth (vertical) axis**, examining **how a single token's representation is propagated and preserved across layers**.
+
+In [Residual Connections and RMSNorm](/en/posts/residual-and-rmsnorm/), the basic connection adds the current computation's result to the previous representation, accumulating it in a single vector. Hyper-Connections (HC) widen this residual stream into multiple paths and learn read, bypass-mixing, and write connections, while mHC constrains repeated bypass mixing to prevent signal blow-up.
 
 ## Layer outputs accumulating in one vector
 
