@@ -109,3 +109,16 @@ Bounded replay는 이 차이를 허용하는 대신 긴 prompt의 나머지 deco
 첫 출력을 고른 다음에는 선택된 토큰을 새 입력으로 넣어 encoder와 decoder를 모두 실행합니다. 각 층의 local 상태를 갱신하고, 새 위치의 E에서 만든 decoder global KV도 추가합니다.
 
 세 글을 연결하면 비교할 기준이 분명해집니다. CLA에서는 같은 KV를 몇 층이 읽는지, YOCO에서는 과거 뒤층 출력 없이 공통 KV를 준비할 수 있는지, CED에서는 encoder 기반 global 경로와 decoder 자체 local 경로가 어떤 상태를 요구하는지를 보았습니다. 재사용의 범위뿐 아니라 **나중에 필요한 상태를 누가 만들어야 하는가**까지 확인해야 계산 생략을 판단할 수 있습니다.
+
+## KV 축소·공유 6종 비교
+
+| 방식 | 압축·공유 축 | KV 저장량 특성 | Prefill·Decode 특성 | 핵심 트레이드오프 |
+|---|---|---|---|---|
+| MHA | 없음(기준선) | 층별·헤드별 전체 KV 보관(`L × h_q` 쌍) | 표준 Attention 경로, 디코드 HBM 읽기량 최대 | 최대 표현 자유도 vs 가장 큰 KV 메모리·대역폭 부담 |
+| MQA·GQA | 층 내 KV 헤드 수 축소 | `h_kv / h_q` 비율만큼 KV 감소 | 구현 단순, 디코드 KV 읽기량 비례 절감(표준 커널 호환) | 공유 그룹이 클수록 저장 절감 vs 헤드별 표현력 제약 |
+| MLA | 층 내 저차원 잠재 투영(+분리 RoPE) | 토큰당 잠재 벡터 `d_c` + 공유 RoPE Key만 저장 | Prefill은 펼쳐 FlashAttention, Decode는 투영 흡수로 대역폭 절감 | 높은 압축률·표현력 유지 vs 흡수 경로의 내적 FLOPs 증가·커널 복잡도 |
+| CLA | 인접 층 간 KV 재사용(예: CLA2·CLA3) | 생산자 층 수만큼 감소(`1/2`, `1/3` 등) | 소비 층의 K·V 투영·쓰기 생략, 층별 Q·Attention 계산은 유지 | 층 수 비례 캐시 절감 vs 하위 층 KV 고정에 따른 깊이별 표현 자유도 감소 |
+| YOCO | 모델 앞뒤 분리(단일 Global KV + 앞층 로컬/상태) | Global KV 1벌 + 앞층 고정 크기 상태(`O(T)` 기울기 대폭 축소) | Prefill 시 과거 위치의 뒷부분(cross-decoder) 계산 생략 가능 | 캐시·TTFT 크게 절감 vs 모든 뒷층이 단일 앞층 출력에 의존 |
+| CED | Causal Encoder Global KV + Decoder 층별 Local KV(+CSA2) | 공유 Global KV + 층별 SWA Local KV(인코더 시퀀스 압축 `m` 결합 가능) | Indexer 재사용(Full·Reindex·Reuse), Prefill은 최근 구간 bounded replay 필요 | 긴 문맥·최근 문맥 균형과 계산 절감 vs bounded replay 근사 오차·구조 복잡도 |
+
+지금까지 살펴본 여섯 가지 구조는 층 내 헤드 수, 벡터 차원, 층 간 공유 축에서 KV 캐시의 크기와 생성 비용을 줄였습니다. 그러나 모든 과거 토큰 위치를 참조하는 한, 문맥이 길어질수록 Attention 계산과 읽기 대상은 여전히 토큰 수에 따라 커집니다. 다음 단원의 [Local과 Sparse Attention](/posts/model-advanced-local-sparse/)에서는 KV의 크기나 공유 범위를 줄이는 데서 한 걸음 더 나아가, **Attention이 읽는 토큰 위치의 범위 자체를 줄이는** 접근을 다룹니다.

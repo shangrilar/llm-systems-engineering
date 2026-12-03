@@ -39,6 +39,9 @@
 - [MQA와 GQA: 여러 Query가 KV를 공유하기](https://ai-systems-engineering.com/posts/model-advanced-mqa-gqa/)
 - [MLA의 저장 구조: KV를 작은 잠재 벡터로 표현하기](https://ai-systems-engineering.com/posts/model-advanced-mla-storage/)
 - [MLA의 계산: KV를 펼치지 않고 Attention하기](https://ai-systems-engineering.com/posts/model-advanced-mla-computation/)
+- [층간 KV 공유: 앞선 층의 Key와 Value 재사용하기](https://ai-systems-engineering.com/posts/model-advanced-cross-layer-kv/)
+- [YOCO: 공통 KV를 만드는 층과 읽는 층 나누기](https://ai-systems-engineering.com/posts/model-advanced-yoco/)
+- [CED: 인과적 Encoder와 Decoder로 문맥 이어가기](https://ai-systems-engineering.com/posts/model-advanced-ced/)
 - [Local과 Sparse Attention: 읽을 토큰 범위 줄이기](https://ai-systems-engineering.com/posts/model-advanced-local-sparse/)
 - [Sparse Attention의 Indexer: 내용에 따라 읽을 위치 고르기](https://ai-systems-engineering.com/posts/model-advanced-sparse-indexer/)
 - [토큰 축 압축: 여러 위치의 KV를 요약해서 읽기](https://ai-systems-engineering.com/posts/model-advanced-token-compression/)
@@ -51,9 +54,6 @@
 - [HC와 mHC: Residual 경로를 넓히고 연결하기](https://ai-systems-engineering.com/posts/model-advanced-hc-mhc/)
 - [Gated Residual: 성분별로 읽고 원본에 나누어 쓰기](https://ai-systems-engineering.com/posts/model-advanced-gated-residual/)
 - [Attention Residuals: 지나온 층의 출력을 선택해서 읽기](https://ai-systems-engineering.com/posts/model-advanced-attention-residuals/)
-- [층간 KV 공유: 앞선 층의 Key와 Value 재사용하기](https://ai-systems-engineering.com/posts/model-advanced-cross-layer-kv/)
-- [YOCO: 공통 KV를 만드는 층과 읽는 층 나누기](https://ai-systems-engineering.com/posts/model-advanced-yoco/)
-- [CED: 인과적 Encoder와 Decoder로 문맥 이어가기](https://ai-systems-engineering.com/posts/model-advanced-ced/)
 
 #### 하드웨어
 

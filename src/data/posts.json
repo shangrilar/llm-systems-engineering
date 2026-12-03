@@ -273,7 +273,7 @@
   },
   {
     "articleId": "model-advanced-mqa-gqa",
-    "order": 9.1,
+    "order": 9.11,
     "track": "shared",
     "category": "model",
     "date": "2026-09-27",
@@ -1329,7 +1329,7 @@
   },
   {
     "articleId": "model-advanced-mla-storage",
-    "order": 9.2,
+    "order": 9.12,
     "track": "shared",
     "category": "model",
     "date": "2026-09-27",
@@ -1417,7 +1417,7 @@
   },
   {
     "articleId": "model-advanced-mla-computation",
-    "order": 9.3,
+    "order": 9.13,
     "track": "shared",
     "category": "model",
     "date": "2026-09-27",
@@ -1447,7 +1447,7 @@
   },
   {
     "articleId": "model-advanced-local-sparse",
-    "order": 9.4,
+    "order": 9.21,
     "track": "shared",
     "category": "model",
     "date": "2026-09-27",
@@ -1507,7 +1507,7 @@
   },
   {
     "articleId": "model-advanced-sparse-indexer",
-    "order": 9.5,
+    "order": 9.22,
     "track": "shared",
     "category": "model",
     "date": "2026-09-27",
@@ -1681,7 +1681,7 @@
   },
   {
     "articleId": "model-advanced-token-compression",
-    "order": 9.6,
+    "order": 9.23,
     "track": "shared",
     "category": "model",
     "date": "2026-09-27",
@@ -1711,7 +1711,7 @@
   },
   {
     "articleId": "model-advanced-delta-rule",
-    "order": 9.8,
+    "order": 9.32,
     "track": "shared",
     "category": "model",
     "date": "2026-09-28",
@@ -1742,7 +1742,7 @@
   },
   {
     "articleId": "model-advanced-gdn-kda",
-    "order": 9.9,
+    "order": 9.33,
     "track": "shared",
     "category": "model",
     "date": "2026-09-28",
@@ -1967,7 +1967,7 @@
   },
   {
     "articleId": "model-advanced-linear-attention",
-    "order": 9.7,
+    "order": 9.31,
     "track": "shared",
     "category": "model",
     "date": "2026-09-27",
@@ -1999,7 +1999,7 @@
   },
   {
     "articleId": "model-advanced-ssm-basics",
-    "order": 9.91,
+    "order": 9.34,
     "track": "shared",
     "category": "model",
     "date": "2026-09-28",
@@ -2029,7 +2029,7 @@
   },
   {
     "articleId": "model-advanced-mamba-selective",
-    "order": 9.92,
+    "order": 9.35,
     "track": "shared",
     "category": "model",
     "date": "2026-09-28",
@@ -2062,7 +2062,7 @@
   },
   {
     "articleId": "model-advanced-hybrid",
-    "order": 9.93,
+    "order": 9.36,
     "track": "shared",
     "category": "model",
     "date": "2026-09-28",
@@ -2094,7 +2094,7 @@
   },
   {
     "articleId": "model-advanced-hc-mhc",
-    "order": 9.94,
+    "order": 9.41,
     "track": "shared",
     "category": "model",
     "date": "2026-09-28",
@@ -2125,7 +2125,7 @@
   },
   {
     "articleId": "model-advanced-gated-residual",
-    "order": 9.95,
+    "order": 9.42,
     "track": "shared",
     "category": "model",
     "date": "2026-09-28",
@@ -2154,7 +2154,7 @@
   },
   {
     "articleId": "model-advanced-attention-residuals",
-    "order": 9.96,
+    "order": 9.43,
     "track": "shared",
     "category": "model",
     "date": "2026-09-28",
@@ -2185,7 +2185,7 @@
   },
   {
     "articleId": "model-advanced-cross-layer-kv",
-    "order": 9.97,
+    "order": 9.14,
     "track": "shared",
     "category": "model",
     "date": "2026-09-29",
@@ -2215,7 +2215,7 @@
   },
   {
     "articleId": "model-advanced-yoco",
-    "order": 9.971,
+    "order": 9.15,
     "track": "shared",
     "category": "model",
     "date": "2026-09-29",
@@ -2246,7 +2246,7 @@
   },
   {
     "articleId": "model-advanced-ced",
-    "order": 9.972,
+    "order": 9.16,
     "track": "shared",
     "category": "model",
     "date": "2026-09-29",

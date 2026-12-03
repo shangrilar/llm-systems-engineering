@@ -6,7 +6,9 @@ description: "여러 residual stream의 읽기·우회 혼합·쓰기를 같은 
 date: 2026-09-28
 ---
 
-[Residual과 RMSNorm](/posts/residual-and-rmsnorm/)의 기본 연결은 이전 표현에 이번 계산의 결과를 더해 같은 벡터에 누적합니다. 토큰 간 정보 교환이 Attention과 문맥 구조의 문제라면, **같은 토큰의 표현이 모델의 깊이를 따라 어떻게 전달되고 보존되는가**는 residual 경로의 문제입니다. Hyper-Connections(HC)는 residual stream을 여러 개로 넓히고 읽기·우회 혼합·쓰기 연결을 학습하며, mHC는 반복되는 우회 혼합에 제약을 두어 신호 폭주를 막습니다.
+지금까지 모델 심화 트랙은 KV 축소·공유, 희소·압축 Attention, 선형 상태와 [하이브리드 모델](/posts/model-advanced-hybrid/)까지 모두 **시퀀스(가로) 축**에서 토큰 간 정보를 저장하고 교환하는 방식을 최적화했습니다. 이 단원부터는 시선을 **깊이(세로) 축**으로 옮겨, **같은 토큰의 표현이 모델의 층을 따라 어떻게 전달되고 보존되는가**를 다룹니다.
+
+[Residual과 RMSNorm](/posts/residual-and-rmsnorm/)의 기본 연결은 이전 표현에 이번 계산의 결과를 더해 단일 벡터에 누적합니다. Hyper-Connections(HC)는 이 residual stream을 여러 개로 넓히고 읽기·우회 혼합·쓰기 연결을 학습하며, mHC는 반복되는 우회 혼합에 제약을 두어 신호 폭주를 막습니다.
 
 ## 한 벡터에 쌓이는 층의 결과
 

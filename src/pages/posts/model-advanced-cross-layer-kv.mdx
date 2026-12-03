@@ -6,7 +6,7 @@ description: "여섯 층의 KV 저장량을 비교하고, 새 토큰의 Key와 V
 date: 2026-09-29
 ---
 
-[MQA와 GQA](/posts/model-advanced-mqa-gqa/)는 한 층 안에서 여러 Query head가 같은 Key와 Value를 공유하도록 해 토큰당 KV 저장량을 줄였습니다. 하지만 모든 층이 각자 별도의 KV를 생성해 보관하는 구조는 그대로입니다.
+[MQA와 GQA](/posts/model-advanced-mqa-gqa/)는 한 층 안에서 여러 Query head가 KV를 공유하고, [MLA](/posts/model-advanced-mla-computation/)는 같은 층의 K·V를 저차원 잠재 벡터로 압축해 토큰당 KV 저장량을 줄였습니다. 하지만 이러한 층 내 축소만으로는 모든 층이 각자 별도의 KV를 생성해 보관하는 구조가 그대로 남습니다.
 
 Cross-Layer Attention(CLA)은 공유 범위를 층 사이로 넓힙니다. **앞선 층이 만든 Key와 Value를 다음 층도 재사용하면, KV를 생산·보관하는 층의 수 자체를 줄일 수 있습니다.** 각 층은 자신의 Query를 독립적으로 계산하되, 일부 층만 Key와 Value를 생산합니다. 이 글에서는 층간 공유가 KV 저장량과 실제 계산량에 각각 어떤 영향을 미치는지, 그리고 공유 범위를 넓힐 때의 트레이드오프를 살펴봅니다.
 

@@ -6,7 +6,7 @@ description: "Sparse Attention의 한 종류인 Sliding Window Attention부터 �
 date: 2026-09-27
 ---
 
-GQA와 MLA는 토큰당 KV 저장량을 줄이지만, 모든 과거 위치를 참조하므로 프리필 연산량은 문맥 길이의 제곱(<math aria-label="T^2"><msup><mi>T</mi><mn>2</mn></msup></math>), 디코드 읽기량은 문맥 길이(<math aria-label="T"><mi>T</mi></math>)에 비례해 계속 늘어납니다. 모든 과거 위치 대신 **일부 위치에만 Attention을 적용하는 방식을 Sparse Attention**이라고 하며, 가까운 위치만 읽는 **Sliding Window Attention**(SWA)이 대표적인 예입니다.
+앞선 단원의 GQA·MLA와 층간 KV 공유(CLA·YOCO·CED)는 토큰당 저장 차원이나 KV를 보관하는 층 수를 줄여 메모리 부담을 낮췄습니다. 그러나 모든 과거 위치를 참조하는 한, 프리필 연산량은 문맥 길이의 제곱(<math aria-label="T^2"><msup><mi>T</mi><mn>2</mn></msup></math>), 디코드 읽기량은 문맥 길이(<math aria-label="T"><mi>T</mi></math>)에 비례해 계속 늘어납니다. 이 단원에서는 저장 크기나 층을 줄이는 대신 **Attention이 읽는 토큰 수 자체를 줄이는** 접근을 다루며, 모든 과거 위치 대신 **일부 위치에만 Attention을 적용하는 방식을 Sparse Attention**이라고 합니다. 그중 가까운 위치만 읽는 **Sliding Window Attention**(SWA)이 가장 대표적인 예입니다.
 
 이 장에서는 토큰 내용과 무관하게 **위치 규칙으로 연결 범위를 고정하는 방식**을 다룹니다. SWA의 연결 구조에서 출발해 먼 위치를 함께 읽는 고정 패턴, 여러 층을 거치며 넓어지는 수용 영역, 그리고 읽는 범위와 KV 캐시 보관량의 차이를 정리합니다.
 

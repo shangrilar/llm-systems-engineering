@@ -54,6 +54,28 @@ Core Attention에 들어가기 전까지 RMSNorm과 Q·K·V projection은 토큰
 
 Core Attention 이후에도 서로 다른 토큰 위치의 결과를 합치지는 않습니다. Concat과 출력 projection은 **같은 토큰의 head 결과**를 조합하고, MoE의 Combine은 **같은 토큰의 expert 결과**를 조합합니다. Residual 덧셈도 같은 위치의 벡터끼리 더합니다. 이렇게 계산을 이어가면 블록의 끝에는 다시 각 토큰 위치에 대응하는 d차원 벡터가 남습니다.
 
-실제 최신 모델은 이 기본 디코더 블록을 토대로 메모리와 문맥 길이 제약에 맞춰 구조를 확장합니다. 예를 들어 기준 Dense 모델인 **Qwen3.5-9B**(`d = 4,096`, 32층, 어휘 `248,320`)는 24개의 Gated DeltaNet 층과 8개의 Full Attention 층(GQA `h_q = 16, h_kv = 4, d_h = 256`)을 3:1로 배치해 긴 문맥(256K)에서의 **KV 캐시** 부담을 줄였습니다. 기준 MoE 모델인 **Inkling 2 Mini**(`d = 2,304`, 24개 물리 층 / 레이어 루프 포함 48개 실효 층)는 층당 128개 중 Top-8 expert를 활성화해 총 26.4B 파라미터 중 토큰당 3.4B(루프 포함 실효 5.4B)만 계산합니다.
+## 연산별 총정리: 형태, 병목, 병렬화 축
 
-모델 전체를 요약하면 Residual stream이 블록들을 관통하며 이어지고, 토큰 간 정보를 결합하는 Core Attention과 토큰별 표현을 변환하는 MLP·MoE의 결과가 차례로 누적됩니다. 이어지는 하드웨어 편에서는 이 계산 그래프가 실제 GPU(예: **NVIDIA H200 SXM**)의 연산 유닛, HBM 메모리 대역폭, 통신망 제약 위에서 어떻게 실행되고 어디에서 병목을 일으키는지 분석합니다.
+지금까지 분해한 디코더 모델의 구성 요소를 하나의 실행 명세로 묶으면, 각 연산이 요구하는 메모리·연산·통신 성격이 선명하게 드러납니다. 아래 표에서 `T`는 시퀀스 길이(또는 배치 내 총 토큰 수), `d`는 모델 차원, `V`는 어휘 크기, `h_q`·`h_kv`·`d_h`는 쿼리·KV 헤드 수와 헤드 차원, `m`은 SwiGLU 중간 차원, `E`와 `m_e`는 MoE의 총 Expert 수와 Expert 중간 차원을 뜻합니다.
+
+| 연산 | 입출력 Shape | 파라미터 수 (비중) | 토큰 의존성 | 주된 하드웨어 성격 | 대표 병렬화 축 |
+| --- | --- | --- | --- | --- | --- |
+| **임베딩 (Embedding)** | `[T] → [T, d]` | `V × d` (대형 어휘에서 수 %~10% 이상) | 토큰 독립 (행 조회) | Memory-bound (비연속 HBM 조회) | TP (어휘 축 분할) |
+| **RMSNorm** | `[T, d] → [T, d]` | `d` (`< 0.1%`, 무시할 수준) | 토큰 독립 | Memory-bound (원소별 정규화·리덕션) | SP (시퀀스 축 분할) |
+| **QKV Projection** | `[T, d] → Q:[T, h_q·d_h], K·V:[T, h_kv·d_h]` | `d × (h_q + 2h_kv)d_h` (Attention 핵심 가중치) | 토큰 독립 | Compute-bound GEMM (대배치·Prefill) / Memory-bound (소배치 Decode) | TP (열 분할) |
+| **RoPE** | `Q:[T, h_q, d_h], K:[T, h_kv, d_h]` 유지 | `0` (고정 삼각함수 회전) | 토큰 독립 (위치 인덱스 사용) | Memory-bound (원소별 회전, 커널 퓨전 대상) | TP / CP (헤드·시퀀스 분할 동반) |
+| **Core Attention** | `Q, K, V → [T, h_q, d_h]` | `0` (가중치 없음, KV 캐시 보유) | **시퀀스 의존** (유일한 토큰 간 결합) | Memory-bound (Decode KV 읽기·Softmax) / Compute-bound (장문 Prefill) | TP (헤드 분할), CP (시퀀스 분할) |
+| **Output Projection** | `[T, h_q·d_h] → [T, d]` | `(h_q·d_h) × d` | 토큰 독립 (같은 토큰 헤드 결합) | Compute-bound GEMM (대배치·Prefill) / Memory-bound (소배치 Decode) | TP (행 분할 + All-Reduce) |
+| **SwiGLU MLP (Dense)** | `[T, d] → [T, m] → [T, d]` | `3 × d × m` (Dense 블록 가중치의 약 2/3) | 토큰 독립 | Compute-bound GEMM (Gate·Up·Down 3개 선형층; 소배치 Decode는 Memory-bound) | TP (Gate·Up 열 분할, Down 행 분할) |
+| **MoE Router + Expert** | `[T, d] → Top-K 라우팅 → [T, d]` | Router `d × E` + Experts `E × 3dm_e` (전체 가중치의 대부분) | 토큰 독립 (배치 단위 라우팅·Combine) | Compute-bound (Grouped GEMM) + 통신·메모리 바운드 (All-to-All, 희소 가중치 읽기) | EP (Expert 분산 + All-to-All), TP |
+| **LM Head** | `[T, d] → [T, V]` | `d × V` (임베딩과 가중치 공유 가능) | 토큰 독립 | Compute-bound GEMM (학습·대배치) / Memory-bound (단일 토큰 Decode, 대형 logits) | TP (어휘 축 분할 + 청크 손실) |
+
+이 매트릭스는 모델 구조와 시스템 최적화가 맞물리는 세 가지 축을 보여줍니다. 첫째, **파라미터와 FLOPs의 대부분은 QKV·Output Projection과 SwiGLU MLP·MoE Expert의 행렬 곱(GEMM)에 집중**되므로, Tensor Core 활용률과 가중치 분할([TP](/posts/tensor-parallelism/)·[EP](/posts/expert-parallelism/))이 연산 효율을 결정합니다. 둘째, **RMSNorm·RoPE·Softmax 같은 원소별·리덕션 연산과 소배치 Decode의 가중치·KV 캐시 읽기는 메모리 대역폭 병목**에 걸리므로, 커널 퓨전과 FlashAttention·양자화가 필수입니다. 셋째, **토큰 간 의존성이 Core Attention 한 곳에 집중**되어 있기 때문에, 시퀀스가 길어질 때 활성값과 KV 캐시를 나누는 [SP](/posts/sequence-parallelism/)·[CP](/posts/context-parallelism/) 전략이 Attention 경계를 중심으로 설계됩니다.
+
+## 기준 모델로 보는 구조 대비와 하드웨어 트랙 연결
+
+실제 최신 모델은 이 기본 블록을 토대로 메모리 용량, KV 캐시 증가율, 토큰당 연산량의 균형을 각기 다른 방향으로 설계합니다. 이 연재의 두 기준 모델인 **Qwen3.5-9B**와 **Inkling 2 Mini**는 Dense 하이브리드와 희소 MoE라는 두 대표 축을 선명하게 대비합니다. **Qwen3.5-9B**(`d = 4,096`, 32층, 어휘 `248,320`, SwiGLU `m = 12,288`)는 총 ~9B 파라미터 전체가 매 토큰 연산에 참여하는 Dense 모델이지만, 24개 층에 고정 상태 크기의 Gated DeltaNet을 두고 **8개 층에만 Full Attention**(GQA `h_q = 16, h_kv = 4, d_h = 256`)을 3:1로 배치해 256K 긴 문맥에서도 KV 캐시와 디코드 대역폭 부담을 전체 Attention 대비 4분의 1 수준으로 억제했습니다.
+
+반면 **Inkling 2 Mini**(`d = 2,304`, 24개 물리 층 / 레이어 루프 포함 48개 실효 층)는 총 **26.4B** 파라미터를 보유하되 층당 **128개 Expert 중 Top-8**만 선택해 토큰당 물리 활성 파라미터를 **3.4B**(레이어 루프 포함 실효 **5.4B**)로 분리한 희소 MoE 모델입니다. **Qwen3.5-9B**는 작은 총 가중치(BF16 약 18 GB)로 단일 GPU 적재와 높은 가중치 재사용에 유리한 반면, **Inkling 2 Mini**는 3배 가까이 큰 파라미터 용량을 적은 토큰당 FLOPs로 실행하는 대신 전체 Expert 가중치를 수용할 HBM 용량과 배치 확대 시 분산 라우팅(EP) 효율이 핵심 과제로 떠오릅니다.
+
+모델 전체의 계산 그래프가 완성되었으므로, 이어지는 하드웨어 트랙([CPU와 GPU](/posts/cpu-and-gpu/), [GPU 아키텍처](/posts/gpu-architecture/))에서는 이 연산들이 기준 가속기인 <strong>NVIDIA H200 SXM(HBM3e 141 GB, 대역폭 4.8 TB/s, BF16 989 TFLOPS, NVLink 900 GB/s)</strong> 위에서 어떻게 실행되는지 추적합니다. 행렬 곱의 산술 강도가 H200의 BF16 Ridge Point(약 206 FLOP/byte)를 넘나들며 연산 병목과 메모리 병목을 오가는 지점, 커널 퓨전과 타일링으로 HBM 접근을 줄이는 원리, 그리고 단일 GPU를 넘어 다중 GPU 통신망으로 확장하는 물리적 제약을 차례로 살펴봅니다.
