@@ -420,7 +420,7 @@
         "description": "Start with a common computation procedure and indexed executions, then explore threads, blocks, grids, SM assignment, warp scheduling, and latency hiding.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "9c2d3164cb6318c22ebb34866fa8643b5d5fd32feea7a4f9d42a81d9aae932a6",
+        "sourceRevision": "645979747c9c4ed99adabe21c03b7b8748dc8c5461acb9754bd8121b487a3996",
         "reviewNote": "2026-09-12: Korean and English compared across 7 sections, 44 paragraphs, 34 emphases, examples and source links; all 7 figure pairs checked for matching geometry, numbers and translated labels. 2026-09-17: Compared the updated transition paragraph in both languages after inserting the CPU/GPU execution article. Existing article content and figures otherwise unchanged. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; captions newly written in both languages from the figure notes and article text. 2026-10-04: Updated the same production-domain URLs in Korean and English; prose, code, equations, and figures unchanged."
       }
     }

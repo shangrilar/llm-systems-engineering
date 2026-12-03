@@ -34,7 +34,7 @@ Each block has a **block ID** within the grid, and each thread has a **thread ID
 
 **Assigned position i = block ID × threads per block + thread ID within the block**
 
-In Figure 3, thread 0 of block 1 computes `i = 1 × 128 + 0 = 128`, storing `A[128] + B[128]` into `C[128]`, while thread 1 handles `i = 129`. Because CUDA exposes [block ID, thread ID, and block size](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/intro-to-cuda-cpp.html#thread-and-grid-index-intrinsics) as built-in variables inside a kernel, doubling the input length to 2,048 only requires launching 16 blocks of 128 threads with the same kernel code.
+In Figure 3, block 0 covers positions 0–127 and block 1 covers positions 128–255. Thread 0 of block 1 computes `i = 1 × 128 + 0 = 128`, storing `A[128] + B[128]` into `C[128]`, while thread 1 handles `i = 129`. Because CUDA exposes [block ID, thread ID, and block size](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/intro-to-cuda-cpp.html#thread-and-grid-index-intrinsics) as built-in variables inside a kernel, doubling the input length to 2,048 only requires launching 16 blocks of 128 threads with the same kernel code.
 
 ## Blocks: Assignment to SMs and Resource Allocation
 

@@ -34,7 +34,7 @@ date: 2026-09-11
 
 **담당 위치 i = 블록 ID × 블록당 스레드 수 + 블록 내부의 스레드 ID**
 
-그림 3에서 블록 1의 스레드 0은 `i = 1 × 128 + 0 = 128`을 얻어 `A[128] + B[128]`을 `C[128]`에 저장하고, 스레드 1은 `i = 129`를 처리합니다. CUDA는 커널 내부에서 [블록 ID·스레드 ID·블록 크기](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/intro-to-cuda-cpp.html#thread-and-grid-index-intrinsics)를 내장 변수로 제공하므로, 입력 길이가 2,048로 늘어나면 같은 블록 크기(128)로 블록 수만 16개로 늘려 동일 커널을 실행할 수 있습니다.
+그림 3에서 블록 0은 위치 0\~127, 블록 1은 위치 128\~255를 맡습니다. 블록 1의 스레드 0은 `i = 1 × 128 + 0 = 128`을 얻어 `A[128] + B[128]`을 `C[128]`에 저장하고, 스레드 1은 `i = 129`를 처리합니다. CUDA는 커널 내부에서 [블록 ID·스레드 ID·블록 크기](https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/intro-to-cuda-cpp.html#thread-and-grid-index-intrinsics)를 내장 변수로 제공하므로, 입력 길이가 2,048로 늘어나면 같은 블록 크기(128)로 블록 수만 16개로 늘려 동일 커널을 실행할 수 있습니다.
 
 ## 블록: SM에 배정하고 자원을 확보하기
 
@@ -54,7 +54,7 @@ SM의 레지스터, shared memory, 하드웨어 블록·스레드 한도는 모�
 
 ## 워프: 32개 스레드의 명령을 함께 실행하기
 
-SM에 배정된 블록 내부에서 NVIDIA GPU는 스레드 32개를 하나의 <strong>워프(warp)</strong>로 묶어 명령을 스케줄링합니다. 그림 5처럼 스레드 128개짜리 블록은 4개의 워프(스레드 ID 0~31이 워프 0, 32~63이 워프 1 등)로 나뉩니다.
+SM에 배정된 블록 내부에서 NVIDIA GPU는 스레드 32개를 하나의 <strong>워프(warp)</strong>로 묶어 명령을 스케줄링합니다. 그림 5처럼 스레드 128개짜리 블록은 4개의 워프(스레드 ID 0\~31이 워프 0, 32\~63이 워프 1 등)로 나뉩니다.
 
 [![스레드 128개로 이루어진 블록 하나에 워프 네 개가 있고, 각 워프에는 스레드 32개가 있습니다. 워프 하나의 스레드 네 개를 확대하면 같은 덧셈 명령으로 각각 1+10, 2+20, 3+30, 4+40을 계산합니다.](/images/gpu-execution-and-warp-scheduling/05-warps-and-threads.png)](/images/gpu-execution-and-warp-scheduling/05-warps-and-threads.png)
 
