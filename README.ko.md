@@ -54,6 +54,10 @@
 - [HC와 mHC: Residual 경로를 넓히고 연결하기](https://ai-systems-engineering.com/posts/model-advanced-hc-mhc/)
 - [Gated Residual: 성분별로 읽고 원본에 나누어 쓰기](https://ai-systems-engineering.com/posts/model-advanced-gated-residual/)
 - [Attention Residuals: 지나온 층의 출력을 선택해서 읽기](https://ai-systems-engineering.com/posts/model-advanced-attention-residuals/)
+- [N-gram 임베딩: 토큰 묶음의 표현 조회하기](https://ai-systems-engineering.com/posts/model-advanced-ngram-embedding/)
+- [Engram: 조회한 기억을 문맥에 맞게 사용하기](https://ai-systems-engineering.com/posts/model-advanced-engram/)
+- [이미지를 벡터로: Patch와 Vision Encoder](https://ai-systems-engineering.com/posts/model-advanced-vision-encoder/)
+- [시각 표현을 언어 모델에 연결하기](https://ai-systems-engineering.com/posts/model-advanced-vision-language/)
 
 #### 하드웨어
 
@@ -120,3 +124,8 @@
 - [에이전트 전체를 보고 스케줄링하기](https://ai-systems-engineering.com/posts/rl-program-scheduling/)
 - [새 가중치를 추론 엔진으로 전달하기](https://ai-systems-engineering.com/posts/rl-weight-sync/)
 - [LLM RL 총정리: 토큰의 선택에서 시스템의 순환까지](https://ai-systems-engineering.com/posts/rl-summary/)
+
+### 특집
+
+- [DeepSeek의 KV 캐시: 토큰당 3.9 MB에서 890 B까지](https://ai-systems-engineering.com/posts/deepseek-kv-cache/)
+- [모델마다 다른 KV 캐시: 여섯 오픈 모델은 이전 문맥을 어떻게 남기나](https://ai-systems-engineering.com/posts/open-models-kv-cache/)

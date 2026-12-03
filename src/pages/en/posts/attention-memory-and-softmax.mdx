@@ -12,7 +12,7 @@ Between its two matrix multiplications (`QKᵀ` and `PV`), Attention generates m
 
 Summarizing [Core Attention](/en/posts/core-attention/) for a single head (`T` tokens, head dimension `dₕ`), `Q`, `K`, and `V` each have shape `T × dₕ`.
 
-[![Multiplying Q by the transpose of K produces a T × T score matrix. Scaling, masking, and row-wise Softmax produce probabilities P. Multiplying P by V produces a T × dₕ output.](/images/attention-memory-and-softmax/en/01-attention-flow.png)](/images/attention-memory-and-softmax/en/01-attention-flow.png)
+[![Multiplying Q by the transpose of K produces a T × T score matrix. Scaling, masking, and row-wise Softmax produce probabilities P. Multiplying P by V produces a T × dₕ output.](/images/attention-memory-and-softmax/en/01-attention-flow.png?v=90d39b880363)](/images/attention-memory-and-softmax/en/01-attention-flow.png?v=90d39b880363)
 
 As Figure 1 shows, `QKᵀ` produces a `T × T` score matrix `S`, followed by `√dₕ` scaling, causal masking (setting future tokens to `−∞`), and row-wise Softmax to produce a `T × T` probability matrix `P`. Multiplying `P` by `V` yields the `T × dₕ` output `O`, a probability-weighted sum of Value vectors for each Query token. Thus Attention **takes `T × dₕ` inputs and produces a `T × dₕ` output while passing through two `T × T` intermediate matrices (`S` and `P`)**.
 

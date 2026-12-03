@@ -23,10 +23,10 @@ Where common inputs should be staged is dictated by the capacity and bandwidth g
 | Space | Capacity | Bandwidth |
 | --- | --- | --- |
 | HBM3e | 288 GB per GPU | Up to 8 TB/s |
-| Shared memory | Up to 228 KiB per SM | About 192 GB/s per SM, about 29 TB/s in total (assumptions below) |
+| Shared memory | Up to 228 KiB per SM | About 38.5 TB/s aggregate (structural estimate, conditions below) |
 | Registers | 256 KiB per SM | No comparable public B300 figure confirmed |
 
-Register capacity corresponds to 65,536 32-bit registers per SM, and shared memory reflects the maximum allocation out of the unified 256 KiB per-SM L1/shared memory space. The shared memory bandwidth figure estimates scale from the 128 bytes/cycle/SM structure in the [CUDA memory guide](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#shared-memory), **assuming a 1.5 GHz clock and 150 SMs** (~192 GB/s per SM, ~29 TB/s aggregate—roughly 3.6× B300's 8 TB/s HBM bandwidth). Actual throughput varies with clock speed and access patterns, and reusing values in registers cuts shared memory reads even further.
+Register capacity corresponds to 65,536 32-bit registers per SM, and shared memory reflects the maximum allocation out of the unified 256 KiB per-SM L1/shared memory space. To gauge on-chip bandwidth scale, [Figure 1 and Section 2.1 of the FlashAttention paper](https://arxiv.org/pdf/2205.14135#page=2) estimate A100 on-chip SRAM at ~19 TB/s versus ~1.5 TB/s for HBM (roughly a 13× gap). Applying the 32-bank structure (4 bytes/bank/cycle) from the [CUDA guide](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#shared-memory-and-memory-banks) to a [public B300 SXM6 AC device query](https://browser.geekbench.com/v6/compute/5203754) (148 SMs, 2,032 MHz peak clock) yields an aggregate structural estimate of **32 × 4 bytes × 2.032 GHz × 148 ≈ 38.5 TB/s** (~260 GB/s per SM, roughly 4.8× B300's 8 TB/s HBM peak). Actual throughput varies with clock speed and access patterns, and reusing values in registers cuts shared memory reads even further.
 
 A single FP32 4,096 × 4,096 matrix occupies 64 MiB—easily fitting in HBM, but far larger than one SM's shared memory (up to 228 KiB). Moreover, moving 8 GB to and from HBM takes at least 1 ms even at full 8 TB/s peak bandwidth. Hence **large matrices remain in HBM while only the active slice is staged into on-chip memory for repeated reuse.**
 

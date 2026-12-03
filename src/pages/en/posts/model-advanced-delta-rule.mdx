@@ -18,7 +18,7 @@ Figure 1 separates these two steps. The current token <math aria-label="p2"><msu
 
 **Writing the current token before reading allows the output to incorporate information through the current position, matching standard causal attention.** Each state block in the figure represents an entire matrix.
 
-<a href="/images/model-advanced-delta-rule/en/00-write-and-read.png?v=b951592d2241" id="figure-1"><picture><source width="720" height="2476" media="(max-width: 600px)" srcSet="/images/model-advanced-delta-rule/en/00-write-and-read-mobile.png?v=3253b7e36a92" /><img width="2400" height="2076" src="/images/model-advanced-delta-rule/en/00-write-and-read.png?v=b951592d2241" alt="Left: the Key and Value from p₂ update S₂ into S₃. The Key is a retrieval cue and the Value is the content to write. Right: the Query from the same token reads S₃ to compute the output, distinct from the Value being written." loading="lazy" /></picture></a>
+<a href="/images/model-advanced-delta-rule/en/00-write-and-read.png?v=78cdc2512d88" id="figure-1"><picture><source width="720" height="2476" media="(max-width: 600px)" srcSet="/images/model-advanced-delta-rule/en/00-write-and-read-mobile.png?v=526ba9709df7" /><img width="2400" height="2076" src="/images/model-advanced-delta-rule/en/00-write-and-read.png?v=78cdc2512d88" alt="Left: the Key and Value from p₂ update S₂ into S₃. The Key is a retrieval cue and the Value is the content to write. Right: the Query from the same token reads S₃ to compute the output, distinct from the Value being written." loading="lazy" /></picture></a>
 
 ## Add new content or revise an association?
 
@@ -42,7 +42,7 @@ The full sequence is **read the old value with the Key → compare with the new 
 
 With this distinction in mind, Figure 2 starts both sides from the same old state where Key [1, 0] reads [2, 0] and receives new Value [1, 1]. Additive accumulation on the left reads [3, 1] after the update, whereas the delta rule on the right revises the association to read [1, 1] (under a unit-length Key and β=1). The bottom label **“Check the write with the same Key” illustrates the difference between the two rules**; in actual execution, the post-update read uses the Query to produce the output.
 
-<a href="/images/model-advanced-delta-rule/en/01-add-versus-revise.png?v=5733ee4aae54" id="figure-2"><picture><source width="720" height="2526" media="(max-width: 600px)" srcSet="/images/model-advanced-delta-rule/en/01-add-versus-revise-mobile.png?v=afa58b07f929" /><img width="2400" height="2118" src="/images/model-advanced-delta-rule/en/01-add-versus-revise.png?v=5733ee4aae54" alt="Both panels start with readout [2,0] from S₂ under the same Key and receive new Value [1,1]. Accumulation adds the contribution and reads [3,1]. Delta revises the association toward the new content and reads [1,1]." loading="lazy" /></picture></a>
+<a href="/images/model-advanced-delta-rule/en/01-add-versus-revise.png?v=816d0e94fd7f" id="figure-2"><picture><source width="720" height="2670" media="(max-width: 600px)" srcSet="/images/model-advanced-delta-rule/en/01-add-versus-revise-mobile.png?v=a9ccd696f4bb" /><img width="2400" height="2182" src="/images/model-advanced-delta-rule/en/01-add-versus-revise.png?v=816d0e94fd7f" alt="Both panels start with readout [2,0] from S₂ under the same Key and receive new Value [1,1]. Accumulation adds the contribution and reads [3,1]. Delta revises the association toward the new content and reads [1,1]." loading="lazy" /></picture></a>
 
 ## Write the difference between the readout and the new Value
 
@@ -52,7 +52,7 @@ With new Value [1, 1], the required change is **new Value − current readout = 
 
 Figure 3 applies the full correction to the state; adjusting the update fraction follows in the next section.
 
-<a href="/images/model-advanced-delta-rule/en/02-read-correct-write.png?v=730bff667381" id="figure-3"><picture><source width="720" height="3470" media="(max-width: 600px)" srcSet="/images/model-advanced-delta-rule/en/02-read-correct-write-mobile.png?v=7760a7c038d2" /><img width="2400" height="2884" src="/images/model-advanced-delta-rule/en/02-read-correct-write.png?v=730bff667381" alt="Read [2,0] from S₂ with k₂, subtract from v₂=[1,1] to get e=[−1,1], form ΔS=[[-1,1],[0,0]] with the same Key, then add to S₂ to obtain S₃=[[1,1],[0,3]]." loading="lazy" /></picture></a>
+<a href="/images/model-advanced-delta-rule/en/02-read-correct-write.png?v=36f72abcf84f" id="figure-3"><picture><source width="720" height="3470" media="(max-width: 600px)" srcSet="/images/model-advanced-delta-rule/en/02-read-correct-write-mobile.png?v=facd5bc2e3cc" /><img width="2400" height="2884" src="/images/model-advanced-delta-rule/en/02-read-correct-write.png?v=36f72abcf84f" alt="Read [2,0] from S₂ with k₂, subtract from v₂=[1,1] to get e=[−1,1], form ΔS=[[-1,1],[0,0]] with the same Key, then add to S₂ to obtain S₃=[[1,1],[0,3]]." loading="lazy" /></picture></a>
 
 To apply the two-component difference vector to the 2×2 state matrix, we take **the outer product of the same Key and the difference vector**. With Key [1, 0], we add 1×[−1, 1] to the first row and 0×[−1, 1] = [0, 0] to the second.
 
@@ -79,7 +79,7 @@ To retain part of the old readout instead of applying the full correction at onc
 
 Note that β scales **the difference between the new Value and the current readout**. All three cases in Figure 4 start from the same <math aria-label="S2"><msub><mi>S</mi><mn>2</mn></msub></math> and compare different values of β.
 
-<a href="/images/model-advanced-delta-rule/en/03-strength-and-interference.png?v=743df00bdfa4" id="figure-4"><picture><source width="720" height="1398" media="(max-width: 600px)" srcSet="/images/model-advanced-delta-rule/en/03-strength-and-interference-mobile.png?v=8d3a674ea4ef" /><img width="2400" height="3678" src="/images/model-advanced-delta-rule/en/03-strength-and-interference.png?v=743df00bdfa4" alt="From the same old state, scale correction [[−1,1],[0,0]] by β=0,0.5,1. Readouts with the current Key are [2,0],[1.5,0.5],[1,1]." loading="lazy" /></picture></a>
+<a href="/images/model-advanced-delta-rule/en/03-strength-and-interference.png?v=3b51810f4655" id="figure-4"><picture><source width="720" height="1540" media="(max-width: 600px)" srcSet="/images/model-advanced-delta-rule/en/03-strength-and-interference-mobile.png?v=7ad3a9787dbc" /><img width="2400" height="3742" src="/images/model-advanced-delta-rule/en/03-strength-and-interference.png?v=3b51810f4655" alt="From the same old state, scale correction [[−1,1],[0,0]] by β=0,0.5,1. Readouts with the current Key are [2,0],[1.5,0.5],[1,1]." loading="lazy" /></picture></a>
 
 With β=0, the correction is [0, 0], leaving the first row [2, 0] unchanged. With β=0.5, we add half of the difference [−1, 1], or [−0.5, 0.5], to obtain [1.5, 0.5]. With β=1, we apply the full difference to obtain [1, 1]. Reading with the same Key returns these respective values.
 
@@ -93,7 +93,7 @@ A fixed-size state matrix has no isolated per-Key slots; contributions from mult
 
 Correcting for Key [1, 0] changed the first row from [2, 0] to [1, 1] while leaving the second row [0, 3] intact. Figure 5 compares the readouts of two Queries before and after this correction.
 
-<a href="/images/model-advanced-delta-rule/en/04-other-queries.png?v=edb754e40fe6" id="figure-5"><picture><source width="720" height="1980" media="(max-width: 600px)" srcSet="/images/model-advanced-delta-rule/en/04-other-queries-mobile.png?v=2ab233166eec" /><img width="2400" height="1732" src="/images/model-advanced-delta-rule/en/04-other-queries.png?v=edb754e40fe6" alt="The correction changes the first row from [2,0] to [1,1], leaving [0,3] unchanged. Query [0,1] still reads [0,3]; Query [1,1] sums both rows and changes from [2,3] to [1,4]." loading="lazy" /></picture></a>
+<a href="/images/model-advanced-delta-rule/en/04-other-queries.png?v=1b51cffbbe2a" id="figure-5"><picture><source width="720" height="2074" media="(max-width: 600px)" srcSet="/images/model-advanced-delta-rule/en/04-other-queries-mobile.png?v=6c8304d530df" /><img width="2400" height="1796" src="/images/model-advanced-delta-rule/en/04-other-queries.png?v=1b51cffbbe2a" alt="The correction changes the first row from [2,0] to [1,1], leaving [0,3] unchanged. Query [0,1] still reads [0,3]; Query [1,1] sums both rows and changes from [2,3] to [1,4]." loading="lazy" /></picture></a>
 
 Query [0, 1] on the left reads only the second row and stays [0, 3] before and after. Query [1, 1] on the right reads both rows, shifting from [2, 3] to [1, 4].
 

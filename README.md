@@ -54,6 +54,10 @@ New users who sign up through [my RunPod referral link](https://runpod.io?ref=6j
 - [HC and mHC: Widening and Connecting Residual Streams](https://ai-systems-engineering.com/en/posts/model-advanced-hc-mhc/)
 - [Gated Residual: Reading Components and Writing to Originals](https://ai-systems-engineering.com/en/posts/model-advanced-gated-residual/)
 - [Attention Residuals: Selecting Outputs from Earlier Layers](https://ai-systems-engineering.com/en/posts/model-advanced-attention-residuals/)
+- [N-gram Embeddings: Looking Up Representations of Token Groups](https://ai-systems-engineering.com/en/posts/model-advanced-ngram-embedding/)
+- [Engram: Using Retrieved Memory in Context](https://ai-systems-engineering.com/en/posts/model-advanced-engram/)
+- [From Images to Vectors: Patches and Vision Encoders](https://ai-systems-engineering.com/en/posts/model-advanced-vision-encoder/)
+- [Connecting Visual Representations to a Language Model](https://ai-systems-engineering.com/en/posts/model-advanced-vision-language/)
 
 #### Hardware
 
@@ -120,3 +124,8 @@ New users who sign up through [my RunPod referral link](https://runpod.io?ref=6j
 - [Scheduling the Whole Agent Program](https://ai-systems-engineering.com/en/posts/rl-program-scheduling/)
 - [Delivering New Weights to the Inference Engine](https://ai-systems-engineering.com/en/posts/rl-weight-sync/)
 - [LLM RL in Review: From Token Choices to the System Loop](https://ai-systems-engineering.com/en/posts/rl-summary/)
+
+### Features
+
+- [DeepSeek's KV Cache: From 3.9 MB to 890 B per Token](https://ai-systems-engineering.com/en/posts/deepseek-kv-cache/)
+- [KV Cache Across Models: How Six Open Models Keep Earlier Context](https://ai-systems-engineering.com/en/posts/open-models-kv-cache/)

@@ -20,7 +20,7 @@
         "title": "LLM Systems Engineering: Connecting Models, Hardware, and Workloads",
         "description": "An introduction to understanding execution systems through models, hardware, and workloads, and the learning path for this series.",
         "published": true,
-        "sourceRevision": "249c824247c583416a7f2728ea9b8cd94ad59005ba1bcab9fd0c8462360aef93",
+        "sourceRevision": "7275779fd128ffbacb57f70f648ba15caa43c7580817408ede9cfcee66fc78c2",
         "translationStatus": "reviewed",
         "reviewNote": "Korean and English bodies compared for publication on 2026-09-08; model, hardware, workload definitions and learning roadmap match. Figures ported to @llm-systems/viz on 2026-09-26: the Venn diagram was redrawn with the same labels in each language and a caption."
       }
@@ -114,7 +114,7 @@
         "published": true,
         "translationStatus": "reviewed",
         "reviewNote": "Compared all five sections, examples, symbols, alt text, and the closing paragraph with the approved Korean source on 2026-09-09. All five English figures retain the Korean geometry and numerical values, including the latest wording and deletions in Figure 1. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; captions moved into the images.",
-        "sourceRevision": "5f826d7dffffd7950e907a7194e3db09c7f9ab2a3664407fb7b5259ea5202308"
+        "sourceRevision": "800580690d08af862f1c53a2e0145b68fe41733d94cd9b6f1b45cc4672f20caf"
       }
     }
   },
@@ -143,7 +143,7 @@
         "description": "Explore Q, K and V projections, the organization of multiple heads, and how the output projection combines head results for the same token.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "33c5c420a07338a82cf51ce1cd43f9998afe2ca3a3f063bec2fb76d74e7fa5c8",
+        "sourceRevision": "10e6b78ea5f9a59d56eb26b59363b3d9980f8f32e15932e6b65c8f4aebe58760",
         "reviewNote": "Compared all four sections, symbols, dimensions, emphasis, figure alt text and the closing paragraph with the approved Korean source on 2026-09-09. Token independence, full-input projections and head mixing match. All four English figures preserve the Korean geometry and example dimensions; both language versions were visually inspected. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; captions moved into the images."
       }
     }
@@ -206,7 +206,7 @@
         "description": "Explore how RoPE rotates the components of Q and K by token position and how relative positions affect Attention scores.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "b83a2af6aba300216f2868a075f11cab5641ca51ce5c3bf9143950fe8160fbaf",
+        "sourceRevision": "46d50a7757053af2a9952f3454b7cbb893765bda43eb51b9598029ec08f9e577",
         "reviewNote": "Compared all six sections, paragraphs, emphasis, examples, dimensions, alt text, and three MathML equations against the approved Korean source on 2026-09-10. Token-wise rotation, causal-mask scope, illustrative versus base frequencies, relative positions, and score changes agree. Both figure languages share geometry and numerical values; final visual review is recorded separately. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; captions moved into the images."
       }
     }
@@ -235,7 +235,7 @@
         "title": "MoE: Choosing Which MLPs to Use for Each Token",
         "description": "Compare dense MLPs and MoE, then follow routing, dispatch, expert computation, combination, and the shared expert path.",
         "published": true,
-        "sourceRevision": "bf2db6b8193eff45819b85f9e924b94ea978ab324a4fee4ecfecf394896bdd79",
+        "sourceRevision": "0eebfa53682d18dca0fcdbfc7acf4e09ad9b6dec055bf9654566cf9d63d1e0c1",
         "translationStatus": "reviewed",
         "reviewNote": "Compared all four sections, paragraphs, emphasis, example values, dimensions, alt text and the closing paragraph with the approved Korean source on 2026-09-10. The deleted Mixtral paragraph remains removed. Parameter storage, token-wise routing, weighted combination and shared versus routed experts agree. Four English figures retain Korean geometry and numerical values; web visual review is recorded separately. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; existing notes became captions, and captions for figures 3–4 were newly written in both languages from the article text."
       }
@@ -265,7 +265,7 @@
         "title": "Revisiting the Flow Through the Model",
         "description": "Connect the components from Embedding to the LM Head, review Attention and MLP or MoE, and identify where information is combined across tokens.",
         "published": true,
-        "sourceRevision": "ac874e45ef776dcc831eae23957a633590aee0a869e54f30ea60d6321fcada7b",
+        "sourceRevision": "e348528a3e0871a9e2d43f4fa65ecd27286d084fef9cf28bcca219f9111a5c52",
         "translationStatus": "reviewed",
         "reviewNote": "Compared all four sections, 17 paragraphs, emphasis, dimensions, symbols and alt text against the approved Korean source on 2026-09-10. Residual paths, MHA shapes, RoPE placement, masking before Softmax, gated MLP and MoE paths, and token dependencies agree. The revised third heading is retained. Four English figures preserve Korean geometry; web visual review is recorded separately. 2026-09-18: Replaced episode-number references with matching topic/title links or earlier-discussion wording in both languages; surrounding technical content is unchanged. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; the existing note became a caption, and captions for figures 1–3 were newly written in both languages from the article text."
       }
@@ -297,7 +297,7 @@
         "description": "Use MHA as a baseline to compare KV sharing in MQA and GQA, and examine how they reduce storage while preserving per-query outputs and what trade-offs follow.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "1f8bbd83425f219ea4ea1f886df98f54b5fd0e6c953c2d03f68215d3a3c07a58",
+        "sourceRevision": "a586ba04c952bb16e58d9c2110eea0b0b54f2496e8897dbfb540daa06c467dd8",
         "reviewNote": "2026-09-27: Compared all six sections and five figure descriptions with the Korean source. Same token/head/component distinctions, projections, KV sharing, 64/32/16 storage counts, and qualified quality/runtime claims. Both bodies use MathML subscripts; existing localized figures retain their shared geometry and illustrative inputs."
       }
     }
@@ -511,8 +511,8 @@
         "description": "Explore input reuse in shared memory and registers, the relationship between tile size and resource usage, and how data movement can overlap with computation.",
         "published": true,
         "translationStatus": "reviewed",
-        "reviewNote": "Compared all five sections, paragraph flow, emphasis, matrix indices, numerical assumptions, source links and alt text with the approved Korean manuscript on 2026-09-12. Both versions preserve the two-part introduction, revised headings, B300 capacity versus illustrative shared-memory bandwidth distinction, register reuse, resource tradeoffs and buffer dependencies. All five English figures retain the Korean shapes and coordinates; all ten images were visually reviewed. Static assets are checked separately from the body revision. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; captions newly written in both languages from the figure notes and article text. Figure 2 was redrawn with shared primitives (grid, outline).",
-        "sourceRevision": "2da6dfb75d6b54755173215ac9454d1dc8b8ba225f271e5e1a1cd9c62e953799"
+        "reviewNote": "Compared all five sections, paragraph flow, emphasis, matrix indices, numerical assumptions, source links and alt text with the approved Korean manuscript on 2026-09-12. Both versions preserve the two-part introduction, revised headings, B300 capacity versus illustrative shared-memory bandwidth distinction, register reuse, resource tradeoffs and buffer dependencies. All five English figures retain the Korean shapes and coordinates; all ten images were visually reviewed. Static assets are checked separately from the body revision. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; captions newly written in both languages from the figure notes and article text. Figure 2 was redrawn with shared primitives (grid, outline). 2026-09-20 follow-up: The shared-memory bandwidth row became a structural estimate for B300, and the Korean and English revisions were compared paragraph by paragraph. The A100 SRAM and HBM example from the FlashAttention paper, the 32-bank by 4-byte structure, the 148 SM and 2,032 MHz device query, the 38.5 TB/s aggregate, the 260 GB/s per SM and the 4.8x HBM ratio agree, as do the four emphasized passages and the caveat that the value is neither an official specification nor a measurement. Figures and alt text are unchanged.",
+        "sourceRevision": "28ce41a396ece7b771d33391e7e1cdd7fffb26b52d7f844b783e9e2b350e8325"
       }
     }
   },
@@ -542,7 +542,7 @@
         "published": true,
         "translationStatus": "reviewed",
         "reviewNote": "Compared all four sections, paragraph order, emphasis, shapes, token indices, numerical examples, links and alt text with the approved Korean manuscript on 2026-09-12. The latest wording edits are preserved. Kernel boundaries, cached global memory accesses, completed score dot products versus unknown row denominators, and the 50% versus 25% or 6% distinction agree. Four English figures preserve the Korean shapes and coordinates; font sizes were adjusted for two long labels. Static assets are checked separately from the body revision. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; captions newly written in both languages from the figure notes and article text. 2026-10-04: Updated the same production-domain URLs in Korean and English; prose, code, equations, and figures unchanged.",
-        "sourceRevision": "0c701642c0fb99d2ef9ce215325bb93b98d451c0e064672b68fdc83f761c9dcd"
+        "sourceRevision": "80ec0edf852e53db240be0c2ddda49e0051ba0e580ac30de529c089d3332622a"
       }
     }
   },
@@ -1167,7 +1167,7 @@
         "description": "Follow repeated token generation to see why computation repeats, how the KV cache reuses it, and where output-token selection differs from KV computation.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "463a8cfc86ab3d3b1815b701b559d38f09c580079c781ca7baaf8b8d455e47c6",
+        "sourceRevision": "fe888554b254f93703d7112cd2c37e2e9bde419c2453e3551911ef13a6d1bad2",
         "reviewNote": "2026-09-20: Final bilingual content and four figure pairs reviewed. Same reviewed generation, recomputation, reuse and KV-boundary sequence. Standalone publication changes only the matching closing link into future-reading guidance for the unpublished Prefill/Decode article. User authorized publication after final verification. 2026-09-20: Restored the matching Prefill and Decode title link for publication; all other content and figures unchanged. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; captions newly written in both languages from the figure notes and article text."
       }
     }
@@ -1260,7 +1260,7 @@
         "description": "Allocate KV blocks as needed and compute attention over scattered KV. Learn how block sharing and copy-on-write reduce storage when generating multiple responses from the same input.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "176d2aaab303a808ec48348c51bd6652e6953e8dca87c4b34a86265e5b04e561",
+        "sourceRevision": "208da36f91521355a6ba04009b80f116162e1225f4b739f9a0c80ac071c5fe62",
         "reviewNote": "2026-09-20: Existing reviewed translation preserved; the next-article link was restored in both languages for the preemption publication. Figures ported to @llm-systems/viz on 2026-09-26: ko/en figure text carried over unchanged from the reviewed SVGs; the reviewed article figcaptions became the in-image captions and were removed from the pages. Figure 2 was redrawn with shared primitives (cells, curve)."
       }
     }
@@ -1353,7 +1353,7 @@
         "published": true,
         "translationStatus": "reviewed",
         "reviewNote": "2026-09-27: Compared all five sections, paragraph flow, two equations, head-output table, four figure alt texts, numerical examples and source links with the approved Korean article. Shared positional keys, head-specific projections, row-vector notation, RoPE separation and teaching-only storage comparisons agree. All four bilingual figures reviewed independently of the source revision.",
-        "sourceRevision": "7a052927e242f8df8033bb25984d520296b9338ffe545253021cdb5880b38e13"
+        "sourceRevision": "efd3cbd97ade20ba2403ef3ff2ce9884c8e2d01264235188fa808a862fd984d5"
       }
     }
   },
@@ -1440,7 +1440,7 @@
         "description": "Follow how the current query reads a latent KV cache, and see why moving the key projection to the query and the value projection after the weighted sum preserves the result.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "1304a1c995eaf4d581237099795d264bc29472f04eee9d37e4da08b4d68f9e3a",
+        "sourceRevision": "63cf75c3a8eb94ea012c14fec0011c7c926dacdb61299f10ea8a4eeac18cdb79",
         "reviewNote": "2026-09-27: Compared all six sections, RoPE subsection, four figures and numerical examples. Preserved row-vector notation, content/position score addition, key/value reassociation, fixed-weight absorption, normalization boundaries, and qualified runtime claims."
       }
     }
@@ -1470,7 +1470,7 @@
         "description": "Start with sliding window attention as a form of sparse attention, trace fixed connection patterns and information flow through layers, and distinguish the read range from KV cache storage.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "88a5b4de1aede611d0c5c2cefe668f704d29894448bea55a9d52eba5dcb881b5",
+        "sourceRevision": "f0bde9980f5f52059f0f5f0ea8a7b6d63e880329583014da70aa36a19cee5338",
         "reviewNote": "2026-09-27: Compared all five sections and four figures against Korean. Preserved window boundaries, read sets, 36/21 connection counts, layer-depth paths, receptive-field limits, layer-specific cache retention and qualified runtime claims."
       }
     }
@@ -1529,7 +1529,7 @@
         "description": "Trace how an index query and keys select KV positions, how selection changes during generation, and how a sliding window combines with selection, while distinguishing reading cost from cache storage.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "ed92012522177a8f392afdced66dfa514e53cd49ef0f091cecef4f66805e28cf",
+        "sourceRevision": "f162b9309c92572db6de065e74e5a4c07457459b1fb0b706c9ad2029a5f1136c",
         "reviewNote": "2026-09-27: Compared all four sections and three figures with Korean. Preserved index/main QKV separation, dot-product scores, p6-to-p7 candidate sets, cache retention, window overlap rules, and qualified cost and quality trade-offs. Removed the final compression section in both languages as requested."
       }
     }
@@ -1705,7 +1705,7 @@
         "published": true,
         "translationStatus": "reviewed",
         "reviewNote": "Paragraph-by-paragraph Korean/English review; four bilingual figures, projection arithmetic, causal summary timing, overlapping recent entries, and storage/read counts checked on 2026-09-27.",
-        "sourceRevision": "a37af0acc97e37177b7e9ff9f6a0346a9c3345489cea6c9897e975f9412e2e7e"
+        "sourceRevision": "8614bb29106ff346193bb1e086aa77d2c648da85bc239747772a0a7144c7adf5"
       }
     }
   },
@@ -1736,7 +1736,7 @@
         "published": true,
         "translationStatus": "reviewed",
         "reviewNote": "Compared revised introduction and Key/Query write-read explanation with Korean; retained the reviewed numerical examples, equations, and five bilingual figures.",
-        "sourceRevision": "8f6a1a2706119a66a7f665af288ef28e2d3a24855482437f6379f59c681e1097"
+        "sourceRevision": "64e9560ab8cb1cac3e168a23f8387612a1b2269d9cc3fa3424bb22dfcd414a6f"
       }
     }
   },
@@ -1766,7 +1766,7 @@
         "published": true,
         "translationStatus": "reviewed",
         "reviewNote": "2026-09-29: Reviewed bilingual inline MathML macron corrections and plain-language image alt text; explanations and numerical examples preserved.",
-        "sourceRevision": "14433443af04f4042d78c30cfb336a73e11b315ab31adde8ea12f8af743e2bee"
+        "sourceRevision": "e6c2d0cc2fa115d8a9f4de4d6fcd8f139f81abf1758876eb65181feb0a94fdc7"
       }
     }
   },
@@ -1992,7 +1992,7 @@
         "description": "Understand why softmax is replaced with independent feature maps, then follow outer-product writes, Query reads, and normalization by the sum of scores.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "7cb130ab1b96e44c33cfec647806b80d4fa1483e442a78d9e0c61f83efa2d258",
+        "sourceRevision": "4e038b3a5f43672d45019243973ccaa1899db7aa6ef8cc7312091ce647546118",
         "reviewNote": "Reviewed all nine sections, six equations, examples and six bilingual figures; clarified outer-product write/read scales, exact accumulation, and the transition to delta updates."
       }
     }
@@ -2022,7 +2022,7 @@
         "description": "Compare state updates in Linear Attention and SSMs, then use small numerical examples to trace retention, writing, reading, and the lingering influence of past inputs.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "428b1fe2b07fc97d5003130614760cf13fce2c50607b880395f17f6e4c6e0bfd",
+        "sourceRevision": "5a7351d1736a5472baf9c1f1c8f6dff6b051bc5ff3b7923b866996276546227a",
         "reviewNote": "2026-09-29: Removed the continuous-time discretization section and its corresponding English text; reviewed the transition from the update equations to the expanded recurrence."
       }
     }
@@ -2055,7 +2055,7 @@
         "description": "Trace selective SSM coefficients for retention, writing, and reading, locate that computation within a Mamba block, and compare it with delta corrections in GDN and KDA.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "694f1eff17b79f1a2d4fc1bd7ae0ed662bd916b32abdbfbcac87289cbbc10462",
+        "sourceRevision": "e193ada525172fe6b8b109d473c3854849451fb89abb3fa1aeb4a22f0ebb46f9",
         "reviewNote": "2026-09-29: Reviewed matching purpose-first explanations of Delta, negative A, input-dependent B/C, two new visual examples, figure order and preserved discretization discussion."
       }
     }
@@ -2087,7 +2087,7 @@
         "description": "Explore why models combine fixed-size state with position-indexed KV, the quality and storage trade-offs, and how one token passes through both types of layers.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "8099bc3806b88e6eb42809ecbfeda902a4af75dfad6c045d4c210513e54072a8",
+        "sourceRevision": "5f5b7c02a2505005fc7643156d6543dc6562491b0259323dcc744061888e9e7b",
         "reviewNote": "2026-09-29: Reviewed matching Korean and English prose cuts, retained examples and runtime trade-offs, and unchanged figure references."
       }
     }
@@ -2118,7 +2118,7 @@
         "description": "Trace reading, bypass mixing, and writing from the same input, then examine why mHC constrains repeated mixing and what the wider residual path costs.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "1080552c975795a54b8a87e6c118585a7719d20557fc294dc957fe8a04c34274",
+        "sourceRevision": "40f63bdf0d8260a174420dec49f6130c188ad7b3b7d96e5c34e7c938f8bd2abc",
         "reviewNote": "2026-09-28: Compared Korean and English paragraph flow, scope, numeric examples, MathML, emphasis, figure order, alt text and sources. Existing English figures match the shared inputs. GDN/KDA prerequisite links to the Korean draft with an explicit label."
       }
     }
@@ -2147,7 +2147,7 @@
         "description": "Follow one numerical example through branch normalization, componentwise read gates, and branchwise scalar writes in Gated Residual.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "8dcc1b005531ba6e9051a01afe66affb9add76f3b27399c3d7e4548ffbcab98f",
+        "sourceRevision": "190cbfa83e90ff4b25bd0fab65eeeaae6bdc322e40a99b2185758333853f385c",
         "reviewNote": "2026-09-28: Compared Korean and English paragraph flow, scope, numeric examples, MathML, emphasis, figure order, alt text and sources. Existing English figures match the shared inputs. GDN/KDA prerequisite links to the Korean draft with an explicit label."
       }
     }
@@ -2178,7 +2178,7 @@
         "description": "Calculate a weighted read over earlier layer outputs, derive its weights with a learned query, and examine the storage and selection trade-off of Block Attention Residuals.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "4fdf5478c7681adb55cd4875c6eb0844c2588792ad7a9c2f13e1228f47c324cd",
+        "sourceRevision": "fab4bed00845a5bff49b6adfff2d2274f9a12a7afd2993ecb7dc22329981f35b",
         "reviewNote": "2026-09-28: Compared Korean and English paragraph flow, scope, numeric examples, MathML, emphasis, figure order, alt text and sources. Existing English figures match the shared inputs. GDN/KDA prerequisite links to the Korean draft with an explicit label."
       }
     }
@@ -2208,7 +2208,7 @@
         "description": "Compare KV storage across six layers, follow a new token as its Keys and Values are reused by the next layer, and examine the trade-off between storage and computation.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "01428bd8a331dbe9dcf3f52eccd80ef9d4a4c142b1c3c3797b8a5fd949459326",
+        "sourceRevision": "45da4ad15bddfe49fef59a553a3019dbcb9cddbbd0a33adb1a4238c54cb3bf78",
         "reviewNote": "2026-09-30: Korean and English paragraphs, examples, math, figure order, alt text, and all bilingual desktop/mobile figures compared against the final Korean source."
       }
     }
@@ -2239,7 +2239,7 @@
         "description": "Follow shared KV from early to late layers and trace new-token processing to understand why prefill can skip past computations unnecessary for the first output.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "dd7742f0f1776fb0403a0f79c97d4563a1f4b357991061df4492d3aab25a7b6a",
+        "sourceRevision": "e7b210d3c40496a4f12b0324fcf16161e3a7b76e32e56b78656461a2280fe74d",
         "reviewNote": "2026-09-30: Korean and English paragraphs, examples, math, figure order, alt text, and all bilingual desktop/mobile figures compared against the final Korean source."
       }
     }
@@ -2271,8 +2271,133 @@
         "description": "Compare generation paths and the sources of global and local KV, then connect sparse selection, three reuse modes, sequence compression, and prefill replay.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "7d46a6163f49cb084d55a49996bb15742e0c9c1271e537a5df8cf2df57e448a2",
+        "sourceRevision": "c998708379d0c7ac055e883b42c72758eb51dca4c7f0a83e4ca26d472e9f36b1",
         "reviewNote": "2026-09-30: Korean and English paragraphs, examples, math, figure order, alt text, and all bilingual desktop/mobile figures compared against the final Korean source."
+      }
+    }
+  },
+  {
+    "articleId": "model-advanced-ngram-embedding",
+    "order": 9.973,
+    "track": "shared",
+    "category": "model",
+    "date": "2026-11-23",
+    "figureIds": [
+      "model-advanced-ngram-embedding/01-suffix-token-groups",
+      "model-advanced-ngram-embedding/04-lookup-meets-context",
+      "model-advanced-ngram-embedding/05-vocabulary-and-hashing",
+      "model-advanced-ngram-embedding/02-address-and-learned-row",
+      "model-advanced-ngram-embedding/03-two-hashes-and-collisions"
+    ],
+    "locales": {
+      "ko": {
+        "slug": "model-advanced-ngram-embedding",
+        "title": "N-gram 임베딩: 토큰 묶음의 표현 조회하기",
+        "description": "토큰 묶음의 끝 위치에 표현을 더하고 함께 학습하는 과정을 살펴본 뒤, 고정 크기 표의 주소 계산과 다중 해시로 충돌을 완화하는 방법을 설명합니다.",
+        "published": true
+      },
+      "en": {
+        "slug": "model-advanced-ngram-embedding",
+        "title": "N-gram Embeddings: Looking Up Representations of Token Groups",
+        "description": "Follow how a representation is added at the final position of a token group and learned with the model, then see how fixed-size tables use addresses and multiple hashes to mitigate collisions.",
+        "published": true,
+        "translationStatus": "reviewed",
+        "sourceRevision": "d87ac9b125a5d51a2a0cccb9369bfbc9908e866099a239d483fad48fdbbb417d",
+        "reviewNote": "2026-09-30: Compared Korean and English paragraphs, examples, equations, claims, sources, and figure variants; verified localized image dimensions and hashes."
+      }
+    }
+  },
+  {
+    "articleId": "model-advanced-engram",
+    "order": 9.974,
+    "track": "shared",
+    "category": "model",
+    "date": "2026-11-23",
+    "figureIds": [
+      "model-advanced-engram/00-layer-map",
+      "model-advanced-engram/01-lookup-and-context",
+      "model-advanced-engram/02-context-gate-numbers",
+      "model-advanced-engram/03-convolution-and-residual",
+      "model-advanced-engram/04-input-versus-middle"
+    ],
+    "locales": {
+      "ko": {
+        "slug": "model-advanced-engram",
+        "title": "Engram: 조회한 기억을 문맥에 맞게 사용하기",
+        "description": "토큰 묶음으로 조회한 벡터를 문맥 gate로 조절하고 residual에 결합하는 과정을 계산하며, 중간 층 배치와 조회·전송 중첩의 절충을 설명합니다.",
+        "published": true
+      },
+      "en": {
+        "slug": "model-advanced-engram",
+        "title": "Engram: Using Retrieved Memory in Context",
+        "description": "Calculate how a context gate controls a vector retrieved from token groups and adds it to the residual stream, then examine the trade-off between middle-layer placement and overlapping retrieval with compute.",
+        "published": true,
+        "translationStatus": "reviewed",
+        "sourceRevision": "377aed838fa45ec86371946a3870e129014d75bc961c93698883dcae962df036",
+        "reviewNote": "2026-09-30: Compared Korean and English paragraphs, examples, equations, claims, sources, and figure variants; verified localized image dimensions and hashes."
+      }
+    }
+  },
+  {
+    "articleId": "model-advanced-vision-encoder",
+    "order": 9.975,
+    "track": "shared",
+    "category": "model",
+    "date": "2026-11-23",
+    "figureIds": [
+      "model-advanced-vision-encoder/01-pixels-and-channels",
+      "model-advanced-vision-encoder/02-patch-projection",
+      "model-advanced-vision-encoder/03-patches-and-position",
+      "model-advanced-vision-encoder/04-vision-contextualization",
+      "model-advanced-vision-encoder/05-learning-objectives",
+      "model-advanced-vision-encoder/06-output-representations"
+    ],
+    "locales": {
+      "ko": {
+        "slug": "model-advanced-vision-encoder",
+        "title": "이미지를 벡터로: Patch와 Vision Encoder",
+        "description": "작은 RGB 이미지를 패치 벡터로 바꾸고 위치 정보와 attention으로 문맥화하는 과정을 따라가며, 시각 표현의 학습 목표와 출력 형태를 설명합니다.",
+        "published": true
+      },
+      "en": {
+        "slug": "model-advanced-vision-encoder",
+        "title": "From Images to Vectors: Patches and Vision Encoders",
+        "description": "Follow a small RGB image through patch projection, positional information, and attention, then examine vision learning objectives and output representations.",
+        "published": true,
+        "translationStatus": "reviewed",
+        "sourceRevision": "3d92884dadd708b4230237e8bd57615776023c37f86f0726ad707f894141bbb5",
+        "reviewNote": "2026-09-30: Compared Korean and English paragraphs, examples, equations, claims, sources, and figure variants; verified localized image dimensions and hashes."
+      }
+    }
+  },
+  {
+    "articleId": "model-advanced-vision-language",
+    "order": 9.976,
+    "track": "shared",
+    "category": "model",
+    "date": "2026-11-23",
+    "figureIds": [
+      "model-advanced-vision-language/05-spatial-merge",
+      "model-advanced-vision-language/01-projector-width",
+      "model-advanced-vision-language/02-mixed-input-sequence",
+      "model-advanced-vision-language/03-text-generation-path",
+      "model-advanced-vision-language/04-connector-training"
+    ],
+    "locales": {
+      "ko": {
+        "slug": "model-advanced-vision-language",
+        "title": "시각 표현을 언어 모델에 연결하기",
+        "description": "시각 토큰을 묶고 projector로 변환한 뒤 텍스트와 함께 입력하는 과정을 따라가며, 텍스트 생성과 연결부·인코더의 학습 범위를 설명합니다.",
+        "published": true
+      },
+      "en": {
+        "slug": "model-advanced-vision-language",
+        "title": "Connecting Visual Representations to a Language Model",
+        "description": "Follow visual tokens as they are grouped, projected, and combined with text, then trace text generation and the training scope of the connector and vision encoder.",
+        "published": true,
+        "translationStatus": "reviewed",
+        "sourceRevision": "081feb562954a0c7006b55bb0db32fc52e84c40f1559965feece6f1cf247df9c",
+        "reviewNote": "2026-09-30: Compared Korean and English paragraphs, examples, equations, claims, sources, and figure variants; verified localized image dimensions and hashes."
       }
     }
   },
@@ -2359,6 +2484,102 @@
         "sourceRevision": "65748d3c186b56387461983f434d7eb525a17267bdf506f6bad7578d79db0bb1",
         "translationStatus": "reviewed",
         "reviewNote": "2026-10-05: Korean and English paragraphs, numerical examples, code, MathML, figure order and alt text compared. Bilingual desktop/mobile figure assets preserve the approved diagrams; original file hashes verified separately."
+      }
+    }
+  },
+  {
+    "articleId": "deepseek-kv-cache",
+    "order": 201,
+    "track": "feature",
+    "category": null,
+    "date": "2026-10-18",
+    "figureIds": [
+      "deepseek-kv-cache/00-kv-per-token",
+      "deepseek-kv-cache/01-guide-v2",
+      "mla-flow/01-projections",
+      "mla-flow/02-attention",
+      "mla-flow/03-key-absorption",
+      "mla-flow/04-value-absorption",
+      "deepseek-kv-cache/02-guide-v32",
+      "dsa-flow/01-indexer-projections",
+      "dsa-flow/02-index-score",
+      "dsa-flow/03-sparse-attention",
+      "deepseek-kv-cache/03-guide-v4",
+      "hca-flow/01-weight-map",
+      "hca-flow/02-compression",
+      "hca-flow/03-visible-entries",
+      "hca-flow/04-attention",
+      "csa-flow/01-weight-map",
+      "csa-flow/02-overlap-compression",
+      "csa-flow/03-indexer",
+      "csa-flow/04-visible-entries",
+      "deepseek-kv-cache/04-guide-v41",
+      "csa2-flow/07-compression-span",
+      "csa2-flow/06-indexer-key-source",
+      "csa2-flow/01-three-modes",
+      "csa2-flow/04-layer-layout",
+      "csa2-flow/05-hierarchical-indexer",
+      "deepseek-kv-cache/06-ced-sources",
+      "deepseek-kv-cache/07-ced-prefill"
+    ],
+    "locales": {
+      "ko": {
+        "slug": "deepseek-kv-cache",
+        "title": "DeepSeek의 KV 캐시: 토큰당 3.9 MB에서 890 B까지",
+        "description": "DeepSeek의 attention이 V2에서 V4.1까지 어떻게 바뀌었는지, 세대마다 토큰당 KV 캐시를 직접 계산하며 따라갑니다.",
+        "published": true
+      },
+      "en": {
+        "slug": "deepseek-kv-cache",
+        "title": "DeepSeek's KV Cache: From 3.9 MB to 890 B per Token",
+        "description": "How DeepSeek's attention changed from V2 to V4.1, followed by working out the KV cache per token for each generation.",
+        "published": true,
+        "translationStatus": "reviewed",
+        "sourceRevision": "5f80a6be273b167fe157847e817255d35a4fa5d661c84d8cdaf009dbd4ffeba9",
+        "reviewNote": "2026-10-18: English draft reviewed against the final Korean draft in two Codex rounds (2026-10-15); release edits (closing sentence removed) applied to both; section, figure, note and caption order compared."
+      }
+    }
+  },
+  {
+    "articleId": "open-models-kv-cache",
+    "order": 202,
+    "track": "feature",
+    "category": null,
+    "date": "2026-11-23",
+    "figureIds": [
+      "open-models-kv-cache/00-overview",
+      "open-models-kv-cache/05-five-methods",
+      "open-models-kv-cache/06-timeline",
+      "open-models-kv-cache/07-layer-map",
+      "open-models-kv-cache/02-guide-swa",
+      "open-models-kv-cache/11-swa",
+      "open-models-kv-cache/01-guide-state",
+      "open-models-kv-cache/08-state-update",
+      "open-models-kv-cache/09-state-size",
+      "open-models-kv-cache/10-state-vs-attn",
+      "open-models-kv-cache/03-guide-sparse",
+      "open-models-kv-cache/12-selection",
+      "open-models-kv-cache/16-select-reuse",
+      "open-models-kv-cache/04-guide-share",
+      "open-models-kv-cache/13-sharing",
+      "open-models-kv-cache/14-request",
+      "open-models-kv-cache/15-access"
+    ],
+    "locales": {
+      "ko": {
+        "slug": "open-models-kv-cache",
+        "title": "모델마다 다른 KV 캐시: 여섯 오픈 모델은 이전 문맥을 어떻게 남기나",
+        "description": "GLM-5.3, Hy4-preview, MiMo-V2.6-Pro, Kimi K3, Qwen3.8-Flash-Next, DeepSeek V4.1-Flash를 토큰당 KV 캐시라는 같은 잣대로 비교하고, 그 차이를 만드는 다섯 방법과 남는 비용을 계산합니다.",
+        "published": true
+      },
+      "en": {
+        "slug": "open-models-kv-cache",
+        "title": "KV Cache Across Models: How Six Open Models Keep Earlier Context",
+        "description": "GLM-5.3, Hy4-preview, MiMo-V2.6-Pro, Kimi K3, Qwen3.8-Flash-Next, and DeepSeek V4.1-Flash compared by one yardstick, KV cache per token, along with the five methods behind the differences and the costs those methods leave behind.",
+        "published": true,
+        "translationStatus": "reviewed",
+        "sourceRevision": "b9b6ce837c7dcf91d12be794503c1b5e6f08434eb9eecab03870cefa51816f37",
+        "reviewNote": "2026-10-15: English draft reviewed against the Korean draft in two Codex rounds. 2026-10-19: numbers and structure brought in line with the revised Korean text (deployment-format sizes, five reader-review rounds); the English wording was not polished again after those edits."
       }
     }
   }
