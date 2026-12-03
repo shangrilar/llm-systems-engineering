@@ -2302,7 +2302,7 @@
         "description": "Follow how a representation is added at the final position of a token group and learned with the model, then see how fixed-size tables use addresses and multiple hashes to mitigate collisions.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "d87ac9b125a5d51a2a0cccb9369bfbc9908e866099a239d483fad48fdbbb417d",
+        "sourceRevision": "d3dca136038e2b931398d5f5d203320c0bd6d31c61f6a5aeb60be64522982a28",
         "reviewNote": "2026-09-30: Compared Korean and English paragraphs, examples, equations, claims, sources, and figure variants; verified localized image dimensions and hashes."
       }
     }
@@ -2333,7 +2333,7 @@
         "description": "Calculate how a context gate controls a vector retrieved from token groups and adds it to the residual stream, then examine the trade-off between middle-layer placement and overlapping retrieval with compute.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "377aed838fa45ec86371946a3870e129014d75bc961c93698883dcae962df036",
+        "sourceRevision": "7a36d7aa11d7f6c6f7bae0b3c1df6f952544f415a9b6a8a75abf7e03b36296a1",
         "reviewNote": "2026-09-30: Compared Korean and English paragraphs, examples, equations, claims, sources, and figure variants; verified localized image dimensions and hashes."
       }
     }
@@ -2365,7 +2365,7 @@
         "description": "Follow a small RGB image through patch projection, positional information, and attention, then examine vision learning objectives and output representations.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "3d92884dadd708b4230237e8bd57615776023c37f86f0726ad707f894141bbb5",
+        "sourceRevision": "2436aa525d2fd775614240dcf4e8b623206eb7879ef063784436ee0c85cd9dfc",
         "reviewNote": "2026-09-30: Compared Korean and English paragraphs, examples, equations, claims, sources, and figure variants; verified localized image dimensions and hashes."
       }
     }
@@ -2396,7 +2396,7 @@
         "description": "Follow visual tokens as they are grouped, projected, and combined with text, then trace text generation and the training scope of the connector and vision encoder.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "081feb562954a0c7006b55bb0db32fc52e84c40f1559965feece6f1cf247df9c",
+        "sourceRevision": "bab055fd5a3729b90198ad10ae3aa0b0f07105126537a114f6742e4845b920cb",
         "reviewNote": "2026-09-30: Compared Korean and English paragraphs, examples, equations, claims, sources, and figure variants; verified localized image dimensions and hashes."
       }
     }
@@ -2535,7 +2535,7 @@
         "description": "How DeepSeek's attention changed from V2 to V4.1, followed by working out the KV cache per token for each generation.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "5f80a6be273b167fe157847e817255d35a4fa5d661c84d8cdaf009dbd4ffeba9",
+        "sourceRevision": "059a8eaf8cceb399ac7aa204f1ef4b12453fa9821611eba366b60ce9f271dc58",
         "reviewNote": "2026-10-18: English draft reviewed against the final Korean draft in two Codex rounds (2026-10-15); release edits (closing sentence removed) applied to both; section, figure, note and caption order compared."
       }
     }
@@ -2578,7 +2578,7 @@
         "description": "GLM-5.3, Hy4-preview, MiMo-V2.6-Pro, Kimi K3, Qwen3.8-Flash-Next, and DeepSeek V4.1-Flash compared by one yardstick, KV cache per token, along with the five methods behind the differences and the costs those methods leave behind.",
         "published": true,
         "translationStatus": "reviewed",
-        "sourceRevision": "b9b6ce837c7dcf91d12be794503c1b5e6f08434eb9eecab03870cefa51816f37",
+        "sourceRevision": "3faf899e0d876a879a955f8f520b4306efb9a7602fa545635715205c840ba114",
         "reviewNote": "2026-10-15: English draft reviewed against the Korean draft in two Codex rounds. 2026-10-19: numbers and structure brought in line with the revised Korean text (deployment-format sizes, five reader-review rounds); the English wording was not polished again after those edits."
       }
     }

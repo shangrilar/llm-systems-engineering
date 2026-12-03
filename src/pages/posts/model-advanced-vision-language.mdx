@@ -6,33 +6,33 @@ description: "시각 토큰을 묶고 projector로 변환한 뒤 텍스트와 �
 date: 2026-11-23
 ---
 
-[시각 인코더](/posts/model-advanced-vision-encoder/)는 픽셀을 주변 정보가 반영된 패치 벡터로 바꾸었습니다. 하지만 그 벡터의 개수와 폭이 언어 모델에 바로 맞는 것은 아닙니다. 이미지를 세밀하게 나누면 입력 위치가 많아지고, 시각 인코더의 출력 차원도 언어 모델의 입력 차원과 다를 수 있습니다.
+[시각 인코더](/posts/model-advanced-vision-encoder/)는 픽셀 배열을 문맥화된 패치 벡터열로 변환합니다. 그러나 고해상도 이미지에서 생성되는 수천 개의 패치를 그대로 언어 모델에 넣으면 Prefill 연산량과 KV 캐시 크기가 급증하며, 인코더의 출력 차원도 언어 모델의 입력 차원(d)과 다릅니다.
 
-이번에는 **시각 벡터열을 언어 모델이 읽을 입력으로 바꾸는 연결부**를 살펴봅니다. 이웃한 표현을 묶어 위치 수를 줄이고, projector로 폭과 표현을 바꾼 뒤 텍스트와 하나의 입력열을 만들겠습니다. 이어 다음 토큰을 생성하는 과정과 그 예측 오차로 연결부를 학습하는 경로까지 따라갑니다.
+기준 모델 **Qwen3.5-9B**와 **Inkling 2 Mini**를 비롯한 네이티브 멀티모달 모델은 <strong>시각 벡터열의 토큰 수를 압축하고 차원을 정렬하는 연결부(connector)</strong>를 두어 이 병목을 해결합니다. 아래에서는 공간 병합(spatial merge), projector 변환, 혼합 입력 시퀀스 구성, 텍스트 생성 및 공동 학습 경로를 차례로 정리합니다.
 
 ## 시각 토큰 수 줄이기
 
-앞 글은 네 패치로 설명했지만, 이번 그림은 4×4 격자의 **16개 패치 표현**으로 확장합니다. 각 표현은 4성분이므로 시각 인코더 출력 Z는 [16,4]입니다. 여기서 격자의 한 칸은 원래 픽셀 하나가 아니라 인코더를 거친 패치 위치 하나입니다.
+그림 1은 4×4 격자의 **16개 패치 표현**을 대상으로 하며, 각 표현이 4성분이므로 시각 인코더 출력 Z의 크기는 [16,4]입니다. 격자의 각 칸은 인코더를 통과한 패치 위치 하나를 나타냅니다.
 
 <a href="/images/model-advanced-vision-language/05-spatial-merge.png?v=037d9b6c4a3d" id="figure-1"><picture><source width="720" height="3586" media="(max-width: 600px)" srcSet="/images/model-advanced-vision-language/05-spatial-merge-mobile.png?v=fb35ca85471a" /><img width="2400" height="2726" src="/images/model-advanced-vision-language/05-spatial-merge.png?v=037d9b6c4a3d" alt="공간에서 이웃한 z1,z2,z5,z6의 네 벡터를 이어 붙인다. 16개 4성분 벡터가 4개 16성분 벡터로 재배열된다." loading="lazy" /></picture></a>
 
 첫 2×2 그룹은 공간상 이웃인 <math><msub><mi>z</mi><mtext>1</mtext></msub></math>, <math><msub><mi>z</mi><mtext>2</mtext></msub></math>, <math><msub><mi>z</mi><mtext>5</mtext></msub></math>, <math><msub><mi>z</mi><mtext>6</mtext></msub></math>입니다. 시퀀스의 연속된 네 행을 고르는 대신 4×4 격자에서 이웃을 고릅니다.
 
-네 벡터의 성분을 정해진 순서로 이어 붙이면 16성분 벡터 <math><msub><mi>G</mi><mtext>1</mtext></msub></math>이 됩니다. 그림의 1부터 16까지는 성분의 이동을 추적하는 번호입니다. 모바일에서는 같은 벡터를 두 줄로 감싸 표시했습니다.
+네 벡터의 성분을 정해진 순서로 이어 붙이면 16성분 벡터 <math><msub><mi>G</mi><mtext>1</mtext></msub></math>이 됩니다.
 
-나머지 세 공간 그룹도 같은 방식으로 묶으면 [16,4]가 [4,16]이 됩니다. 벡터 수는 16에서 4로 줄고, 폭은 4에서 16으로 늘어납니다. 총 성분 수는 16×4 = 4×16 = 64개로 같습니다. 이 재배열 자체는 평균을 구하거나 값을 삭제하는 연산이 아닙니다.
+나머지 세 공간 그룹도 같은 방식으로 묶으면 [16,4]가 [4,16]으로 재배열됩니다. 벡터 수는 16에서 4로 줄고 폭은 4에서 16으로 늘어나며, 총 성분 수는 16×4 = 4×16 = 64개로 보존되는 무손실 변환입니다.
 
-언어 모델에 넘길 위치 수가 4분의 1로 줄어 입력열이 짧아집니다. 이후 projector가 늘어난 폭을 줄이면 그때 정보 압축이 일어납니다.
+언어 모델에 전달되는 시각 토큰 수가 4분의 1로 줄어들면, 시퀀스 길이의 제곱에 비례하는 Prefill Attention 연산량이 크게 감소하고 시각 토큰이 차지하는 **KV 캐시** 용량도 4분의 1로 줄어듭니다. 실제 정보 압축은 이어지는 projector가 늘어난 폭을 언어 모델 차원으로 줄일 때 일어납니다.
 
 [DeepSeek-V4.1-Flash의 3×3 pixel-unshuffle](https://arxiv.org/html/2609.19969v1#S2.SS1.SSS1)는 공간 이웃을 채널 쪽으로 옮기는 실제 사례입니다. 다른 연결부는 pooling이나 학습된 Query의 resampler로 위치 수를 줄입니다.
 
 ## Projector로 표현 변환하기
 
-개수를 줄인 다음에는 언어 모델이 받을 폭으로 맞춥니다. 그림 2의 G[4,16]은 앞 절에서 묶은 네 벡터이고, 언어 모델의 입력 폭은 교육용으로 8이라 정했습니다.
+토큰 수를 줄인 뒤에는 언어 모델의 입력 폭에 맞춥니다. 그림 2에서 G[4,16]은 앞 절에서 묶은 네 벡터이며, 언어 모델의 입력 폭은 8입니다.
 
 <a href="/images/model-advanced-vision-language/01-projector-width.png?v=f8c1ac67f369" id="figure-2"><picture><source width="720" height="4116" media="(max-width: 600px)" srcSet="/images/model-advanced-vision-language/01-projector-width-mobile.png?v=3309385d14d6" /><img width="2400" height="3396" src="/images/model-advanced-vision-language/01-projector-width.png?v=f8c1ac67f369" alt="같은 MLP를 G의 네 행에 적용해 폭 16을 언어 모델의 폭 8로 바꾸며 행 수는 유지한다." loading="lazy" /></picture></a>
 
-같은 MLP를 G의 각 행에 적용해 V[4,8]을 만듭니다. V는 **언어 모델에 전달할 시각 벡터열**입니다. 위 행렬의 작은 칸 하나는 네 성분 구간을 축약해 표시했습니다.
+같은 MLP를 G의 각 행에 적용해 V[4,8]을 만듭니다. V는 **언어 모델에 전달할 시각 벡터열**입니다.
 
 이 예시의 MLP는 첫 선형 변환으로 성분을 섞고, 활성화 함수로 비선형 변환한 뒤 두 번째 선형 변환으로 출력 폭을 만듭니다. 네 행에 같은 가중치를 쓰므로 위치 수는 네 개로 유지됩니다. 앞 절은 개수와 폭 사이의 재배열이고, 여기서는 학습 가능한 변환으로 값 자체를 바꿉니다.
 
@@ -48,11 +48,11 @@ Projector는 폭을 맞출 뿐 아니라 언어 모델이 시각 표현을 활�
 
 시각 네 행 뒤에 질문 세 행을 놓으면 입력 <math><msub><mi>H</mi><mtext>input</mtext></msub></math>은 [7,8]입니다. **시퀀스 축으로 연결**해 행 수가 4+3=7이 되고 폭은 8로 유지됩니다.
 
-두 종류의 행은 출처도 다릅니다. 질문 행은 token ID로 표에서 읽었지만, 시각 행은 픽셀을 인코더와 projector로 변환해 얻었습니다. 시각 행을 LM head에 넣거나 argmax를 취해 단어 ID로 바꾸는 단계는 없습니다. Visual token은 언어 모델의 입력 위치를 차지하는 벡터라는 뜻으로 읽으면 됩니다.
+두 종류의 행은 생성 경로가 다릅니다. 질문 행은 토큰 ID로 임베딩 표에서 조회하고, 시각 행은 픽셀을 인코더와 projector로 변환한 연속 벡터를 그대로 삽입합니다. 여기서 visual token은 이산 단어 ID로 변환된 토큰이 아니라 언어 모델의 입력 위치 하나를 차지하는 연속 벡터입니다.
 
-그림의 Pos 0부터 6까지는 합쳐진 입력열의 위치입니다. 앞 글의 시각 인코더 내부 공간 위치와는 구별됩니다. 실제 모델에는 이미지 경계나 대화 역할을 나타내는 별도 표식도 들어갈 수 있습니다.
+그림의 Pos 0부터 6까지는 합쳐진 입력열의 위치이며, 시각 인코더 내부의 2D 공간 위치와 구별됩니다. 실제 모델에서는 이미지 경계나 대화 역할을 구분하는 특수 토큰이 함께 배치됩니다.
 
-[LLaVA Figure 1](https://arxiv.org/html/2304.08485v2#S4.F1)도 시각 인코더 출력에 투영을 적용한 뒤 질문 임베딩과 함께 언어 모델에 넣습니다. 여기의 공간 묶기와 MLP는 그 연결을 설명하기 위한 별도 예시입니다.
+[LLaVA Figure 1](https://arxiv.org/html/2304.08485v2#S4.F1)도 시각 인코더 출력에 투영을 적용한 뒤 질문 임베딩과 함께 언어 모델에 주입하는 같은 구조를 따릅니다.
 
 ## 시각 입력에서 텍스트 생성까지
 
@@ -62,23 +62,23 @@ Projector는 폭을 맞출 뿐 아니라 언어 모델이 시각 표현을 활�
 
 시각 네 위치와 질문 세 위치를 처리한 뒤, 마지막 Pos 6의 최종 hidden <math><msub><mi>h</mi><mtext>last</mtext></msub></math>를 사용합니다. Final norm은 이 표현 안에 포함한 것으로 접었습니다. 행벡터 [1×8]에 LM head 가중치 [8×어휘 크기]를 곱하면 [1×어휘 크기]의 logits를 얻습니다. 각 성분은 다음에 낼 수 있는 **텍스트 토큰 하나의 점수**입니다.
 
-Decoding 규칙에 따라 <math><msub><mi>y</mi><mtext>0</mtext></msub></math>의 ID를 고르면 첫 토큰이 나옵니다. 그다음 실행에서는 이 ID의 임베딩을 Pos 7에 넣어 다음 토큰을 예측합니다. 문맥이 여덟 위치로 늘어나지만, 앞의 일곱 위치를 매번 처음부터 다시 계산해야 하는 것은 아닙니다. 이미 만든 KV를 재사용할 수 있고, 같은 이미지의 시각 인코더도 매 생성 토큰마다 다시 실행할 필요는 없습니다.
+Decoding 규칙에 따라 <math><msub><mi>y</mi><mtext>0</mtext></msub></math>의 ID를 고르면 첫 토큰이 출력되고, 다음 스텝에서는 그 임베딩을 Pos 7에 넣어 이어지는 토큰을 예측합니다. 앞선 일곱 위치의 **KV 캐시**를 재사용하므로, Prefill 단계에서 한 번 계산한 시각 인코더 출력과 시각 토큰의 KV를 Decode 스텝마다 다시 계산하지 않습니다.
 
-이 경로가 이미지를 입력받는다고 출력 공간도 이미지나 음성으로 바뀌지는 않습니다. 그림의 LM head는 텍스트 어휘 점수를 냅니다. 이미지·음성 출력을 제공하려면 그 목적에 맞는 출력 경로와 학습이 추가로 필요합니다.
+그림의 LM head는 텍스트 어휘에 대한 logits만 출력합니다. 이미지나 음성을 직접 생성하려면 그에 맞는 별도의 출력 경로와 학습이 추가됩니다.
 
-회색 비교 그림은 다른 연결 방식입니다. [Flamingo](https://arxiv.org/html/2204.14198v1#S3.SS1)처럼 시각 정보를 별도의 memory로 두고 언어 모델의 Query가 cross-attention으로 읽을 수도 있습니다. 그림은 resampler와 KV 투영 등의 준비 과정을 접어 둔 개념도입니다. 입력 삽입 뒤 반드시 cross-attention까지 추가해야 한다는 연속 단계가 아닙니다.
+우측 비교 도식은 또 다른 연결 방식인 cross-Attention 구조를 보여줍니다. [Flamingo](https://arxiv.org/html/2204.14198v1#S3.SS1)처럼 시각 정보를 별도 메모리에 두고 언어 모델의 Query가 cross-Attention으로 참조하는 대안 구조이며, 입력 삽입 방식과 선택적으로 택하는 별개 설계입니다.
 
 언어 backbone 내부는 모델마다 달라도, 연속 시각 벡터가 다음 텍스트 토큰 예측까지 이어진다는 경로는 같습니다.
 
 ## 연결부와 인코더의 공동 학습
 
-Projector가 어떻게 유용한 변환을 배우는지 보겠습니다. 그림 5에서는 이미지와 질문, 앞선 정답 토큰을 입력하고 다음 정답 토큰의 점수로 loss를 계산합니다. 예측할 현재 정답을 같은 위치의 입력으로 미리 읽지는 않습니다.
+그림 5는 이미지·질문·앞선 정답 토큰을 입력해 causal mask 아래에서 다음 정답 토큰의 loss를 계산하고 역전파하는 두 가지 학습 구성을 비교합니다.
 
 <a href="/images/model-advanced-vision-language/04-connector-training.png?v=4089ade2f786" id="figure-5"><picture><source width="720" height="4090" media="(max-width: 600px)" srcSet="/images/model-advanced-vision-language/04-connector-training-mobile.png?v=a70a74a7d604" /><img width="2400" height="3376" src="/images/model-advanced-vision-language/04-connector-training.png?v=4089ade2f786" alt="왼쪽은 시각 인코더와 LLM의 가중치를 고정하고 projector만 갱신한다. 오른쪽은 세 모듈을 함께 갱신한다. 두 경우 모두 다음 정답 토큰 예측 loss를 사용한다." loading="lazy" /></picture></a>
 
 왼쪽은 pretrained 시각 인코더와 LLM의 가중치를 고정하고 projector만 갱신하는 구성입니다. 답변 예측의 오차가 LLM 계산을 거슬러 입력 시각 벡터까지 전달되고, 그 벡터를 만든 projector를 학습시킵니다.
 
-여기서 **가중치 고정과 입력 gradient 차단은 다릅니다.** LLM 가중치를 바꾸지 않아도 loss가 입력 벡터에 따라 어떻게 변하는지는 계산해야 합니다. 그 경로를 끊으면 projector에 학습 신호가 도달하지 않습니다. 왼쪽에서 고정된 시각 인코더까지 gradient를 계속 전달해야 하는 것은 아니지만, projector에서 loss까지의 경로는 필요합니다.
+여기서 **가중치 고정과 입력 gradient 차단은 별개입니다.** LLM 가중치를 갱신하지 않더라도 loss가 입력 시각 벡터에 따라 어떻게 변하는지는 역전파로 계산되어야 projector에 학습 신호가 도달합니다. 고정된 시각 인코더로의 역전파는 생략할 수 있지만, loss에서 projector까지의 입력 gradient 경로는 유지해야 합니다.
 
 오른쪽은 시각 인코더·projector·LLM을 함께 갱신합니다. 텍스트 예측 오차가 시각 인코더까지 전달되므로, 질문과 답변에 필요한 시각 표현도 함께 조정할 수 있습니다. 패치마다 별도의 사물 이름 정답을 붙이지 않아도 이런 학습이 가능합니다.
 

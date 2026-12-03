@@ -6,33 +6,33 @@ description: "Follow visual tokens as they are grouped, projected, and combined 
 date: 2026-11-23
 ---
 
-The [vision encoder](/en/posts/model-advanced-vision-encoder/) turned pixels into patch vectors that reflect information from other patches. But their count and width may not directly fit the language model. Dividing an image finely creates many input positions, and the encoder's output dimension can differ from the language model's input dimension.
+The [vision encoder](/en/posts/model-advanced-vision-encoder/) converts a pixel array into contextualized patch vectors. Feeding thousands of raw patches from high-resolution images directly into a language model, however, inflates prefill compute and KV cache size, and the encoder's output width rarely matches the language model's hidden dimension d.
 
-This article examines **the connector that turns a sequence of visual vectors into input the language model can read**. We will group neighboring representations to reduce the position count, use a projector to change their width and representation, then join them with text in one input sequence. We will also follow next-token generation and how its prediction error trains the connector.
+Modern native multimodal models—including **Qwen3.5-9B** and **Inkling 2 Mini**—resolve this bottleneck with a **connector that compresses visual token count and aligns feature width** before the LLM backbone. Below we trace spatial merging, projector transformation, mixed input sequence construction, text generation, and joint training.
 
 ## Reducing the number of visual tokens
 
-The previous article used four patches, but this figure expands to **16 patch representations** on a 4×4 grid. Each representation has four components, so the vision encoder output Z is [16,4]. A grid cell here is a patch position after the encoder, not an original pixel.
+Figure 1 expands to **16 patch representations** on a 4×4 grid. With four components per patch, the vision encoder output Z has shape [16,4], where each grid cell represents one post-encoder patch position.
 
 <a href="/images/model-advanced-vision-language/en/05-spatial-merge.png?v=e56deb0fe970" id="figure-1"><picture><source width="720" height="3654" media="(max-width: 600px)" srcSet="/images/model-advanced-vision-language/en/05-spatial-merge-mobile.png?v=5257858705c5" /><img width="2400" height="2726" src="/images/model-advanced-vision-language/en/05-spatial-merge.png?v=e56deb0fe970" alt="Four spatial neighbors z1, z2, z5, and z6 are concatenated. Sixteen four-component vectors are rearranged into four sixteen-component vectors." loading="lazy" /></picture></a>
 
 The first 2×2 group contains spatial neighbors <math><msub><mi>z</mi><mtext>1</mtext></msub></math>, <math><msub><mi>z</mi><mtext>2</mtext></msub></math>, <math><msub><mi>z</mi><mtext>5</mtext></msub></math>, and <math><msub><mi>z</mi><mtext>6</mtext></msub></math>. We select neighbors on the 4×4 grid rather than four consecutive rows of the sequence.
 
-Concatenating the components of these four vectors in a defined order produces a 16-component vector <math><msub><mi>G</mi><mtext>1</mtext></msub></math>. Numbers 1 through 16 in the figure track where components move. On mobile, the same vector is wrapped onto two lines.
+Concatenating the components of these four vectors in a defined order produces a 16-component vector <math><msub><mi>G</mi><mtext>1</mtext></msub></math>.
 
-Grouping the other three spatial regions in the same way changes [16,4] into [4,16]. The vector count falls from 16 to 4 while width grows from 4 to 16. The total number of components stays 16×4 = 4×16 = 64. This rearrangement itself neither averages nor discards values.
+Grouping the remaining three spatial regions rearranges [16,4] into [4,16]. The token count drops from 16 to 4 while width grows from 4 to 16, preserving all 16×4 = 4×16 = 64 values losslessly by folding spatial axes into channels.
 
-The language model receives one quarter as many positions, shortening its input sequence. Information compression happens later if the projector reduces the increased width.
+Cutting visual token count by 4× sharply reduces quadratic prefill Attention compute and shrinks the visual **KV cache** footprint by 4×. Actual information compression occurs next when the projector maps the expanded width down to the language model's hidden size.
 
 [DeepSeek-V4.1-Flash's 3×3 pixel-unshuffle](https://arxiv.org/html/2609.19969v1#S2.SS1.SSS1) is a real example of moving spatial neighbors into the channel dimension. Other connectors reduce the position count through pooling or a resampler with learned Queries.
 
 ## Transforming representations with a projector
 
-After reducing the count, we match the width expected by the language model. G[4,16] in Figure 2 contains the four vectors grouped above, and we set the language model's input width to 8 for this example.
+Next, a projector matches the language model's input width. In Figure 2, G[4,16] holds the four merged vectors and the language model's input width is 8.
 
 <a href="/images/model-advanced-vision-language/en/01-projector-width.png?v=b681be8aaef4" id="figure-2"><picture><source width="720" height="4182" media="(max-width: 600px)" srcSet="/images/model-advanced-vision-language/en/01-projector-width-mobile.png?v=a842b9f3f365" /><img width="2400" height="3396" src="/images/model-advanced-vision-language/en/01-projector-width.png?v=b681be8aaef4" alt="The same MLP maps each of G's four rows from width 16 to language-model width 8 while preserving the row count." loading="lazy" /></picture></a>
 
-Applying the same MLP to each row of G gives V[4,8]. V is **the sequence of visual vectors passed to the language model**. One small cell in the upper matrix abbreviates a four-component segment.
+Applying the same MLP to each row of G yields V[4,8], **the sequence of visual vectors passed to the language model**.
 
 In this example, the MLP's first linear transformation mixes components, an activation function transforms them nonlinearly, and a second linear transformation produces the output width. The same weights are used for all four rows, so the position count stays at four. The previous step rearranged count and width; this learned transformation changes the values themselves.
 
@@ -48,11 +48,11 @@ Visual sequence V now has four rows, each with eight components. If the question
 
 Placing three question rows after four visual rows makes input <math><msub><mi>H</mi><mtext>input</mtext></msub></math> [7,8]. Joining them **along the sequence axis** adds the row counts to 4+3=7 while keeping width 8.
 
-The two kinds of rows also come from different sources. Question rows are retrieved from a table by token ID; visual rows come from transforming pixels with the encoder and projector. There is no stage that sends visual rows through the LM head or takes argmax to turn them into word IDs. A visual token here means a vector occupying a language-model input position.
+The two kinds of rows originate differently: question rows are looked up by token ID from the embedding table, whereas visual rows are continuous vectors produced by the encoder and projector and inserted directly into the input sequence. Here, a visual token denotes a continuous vector occupying one language-model input position rather than a discrete vocabulary ID.
 
-Pos 0 through 6 in the figure are positions in the combined input sequence. They differ from the spatial positions inside the vision encoder in the previous article. Actual models may also include separate markers for image boundaries or conversation roles.
+Pos 0 through 6 denote positions in the combined sequence, distinct from 2D spatial positions inside the vision encoder. Production models also insert special boundary or role tokens around image spans.
 
-[LLaVA Figure 1](https://arxiv.org/html/2304.08485v2#S4.F1) likewise projects vision encoder outputs and passes them to a language model alongside question embeddings. The spatial grouping and MLP here are separate examples used to explain that connection.
+[LLaVA Figure 1](https://arxiv.org/html/2304.08485v2#S4.F1) follows this same pattern, projecting vision encoder outputs and concatenating them with text embeddings as language model input.
 
 ## From visual input to text generation
 
@@ -62,23 +62,23 @@ Once the input sequence is formed, the language model processes it to predict th
 
 After processing four visual and three question positions, we use the final hidden state <math><msub><mi>h</mi><mtext>last</mtext></msub></math> at the last position, Pos 6. Final normalization is folded into this representation. Multiplying the row vector [1×8] by LM head weights [8×vocabulary size] gives logits [1×vocabulary size]. Each component scores **one possible next text token**.
 
-Selecting the ID for <math><msub><mi>y</mi><mtext>0</mtext></msub></math> according to a decoding rule produces the first token. On the next step, its embedding enters Pos 7 to predict the following token. The context now has eight positions, but the first seven need not be recomputed from scratch every time. Existing KV can be reused, and the vision encoder need not run again for every generated token from the same image.
+Selecting the ID for <math><msub><mi>y</mi><mtext>0</mtext></msub></math> produces the first output token, whose embedding then enters Pos 7 on the next step. Because the **KV cache** of the first seven positions is reused, both the vision encoder and the visual-token prefill execute once per image rather than repeating at each decode step.
 
-Accepting an image as input does not also change this path's output space to images or audio. The LM head in the figure scores text vocabulary items. Image or audio output requires an appropriate output path and training.
+The LM head in Figure 4 scores only the text vocabulary. Generating images or audio directly requires dedicated output heads and corresponding training objectives.
 
-The gray comparison inset shows another connection method. As in [Flamingo](https://arxiv.org/html/2204.14198v1#S3.SS1), visual information can be kept in separate memory and read by language-model Queries through cross-attention. The inset folds away preparation such as the resampler and KV projection. It is not a required stage following embedding insertion.
+The comparison inset shows an alternative architecture: as in [Flamingo](https://arxiv.org/html/2204.14198v1#S3.SS1), visual features can live in separate memory queried by language-model layers via cross-Attention—an alternative design choice rather than a mandatory stage after embedding insertion.
 
 Language backbones can differ internally, but the path from continuous visual vectors to next-text-token prediction remains the same.
 
 ## Joint training of the connector and encoder
 
-Now consider how the projector learns a useful transformation. In Figure 5, an image, question, and preceding target tokens are inputs, and the model computes a loss from scores for the next target token. The current target being predicted is not already visible at that input position.
+Figure 5 compares two training scopes that compute next-token prediction loss under a causal mask from the image, question, and preceding target tokens.
 
 <a href="/images/model-advanced-vision-language/en/04-connector-training.png?v=3391ff7853c7" id="figure-5"><picture><source width="720" height="4158" media="(max-width: 600px)" srcSet="/images/model-advanced-vision-language/en/04-connector-training-mobile.png?v=b9c8a38e539a" /><img width="2400" height="3376" src="/images/model-advanced-vision-language/en/04-connector-training.png?v=3391ff7853c7" alt="On the left, vision encoder and LLM weights are frozen and only the projector is updated. On the right, all three modules are updated. Both use next-target-token prediction loss." loading="lazy" /></picture></a>
 
 On the left, pretrained vision encoder and LLM weights are frozen while only the projector is updated. The answer-prediction error flows back through the LLM computation to its visual input vectors and trains the projector that produced them.
 
-Here, **freezing weights differs from blocking input gradients**. Even when the LLM's weights do not change, we must compute how the loss changes with its input vectors. Cutting that path prevents the learning signal from reaching the projector. The frozen vision encoder on the left does not have to receive gradients, but the path between the projector and loss is needed.
+Here, **freezing weights is distinct from blocking input gradients**. Even while LLM weights remain fixed, gradients with respect to the LLM's visual input vectors must backpropagate so the projector receives its learning signal; backpropagation can stop before the frozen vision encoder, while the input-gradient path from loss to projector remains intact.
 
 On the right, the vision encoder, projector, and LLM are all updated. Text-prediction error reaches the vision encoder, so visual representations can be adjusted for the question and answer. This training is possible without a separate object-name target for each patch.
 
