@@ -6,11 +6,9 @@ description: "Explore the limits of static batching, how batch membership change
 date: 2026-09-19
 ---
 
-[Prefill and Decode](/en/posts/prefill-and-decode/) showed that computing new inputs from several requests together lets us reuse the same weights more extensively. Grouping the computation for several requests this way is called <strong>batching</strong>, and the group executed together is a <strong>batch</strong>. Even when requests share an execution, each keeps its own context and KV cache.
+<strong>Batching</strong>—executing computation from multiple requests together—reuses the same model weights across multiple tokens to improve Decode efficiency. The group executed together is a <strong>batch</strong>, and even when computation is batched, each request retains its own context and KV cache independently.
 
-In a real service, requests arrive at different times and finish generating at different times. If we must wait until every request in the original group finishes, it is difficult to use the room left by requests that finish earlier. If we can change the group as execution repeats, new requests can take their place.
-
-This article starts with the limitations of a fixed batch and examines how to choose requests for the next execution. It then explains which resources to check before adding a new request, and why reserving KV space that is not yet in use can make new requests wait.
+In real services, however, requests arrive at different times and generate outputs of different lengths. Fixing a batch until every request in the initial group finishes wastes the slots vacated by earlier completions, whereas admitting new requests indiscriminately overflows the compute budget or KV memory. This article explains how a scheduler dynamically forms batches at every step and which resource constraints it must verify along the way.
 
 ## Static batching and continuous batching
 
@@ -49,7 +47,7 @@ Let us walk through Figure 2 in order.
 3. **Consider admitting a new request.** First prepare B's next computation, then check whether resources are sufficient to include C as well. This example considers waiting requests in arrival order, an ordering called FCFS, or first come, first served.
 4. **Execute the selected batch.** If resources are sufficient, execute B's Decode and C's Prefill together. The figure allows at most two requests, so D remains in the waiting queue. Once execution finishes, check the results again and repeat the same process.
 
-A request does not have to finish before a new one can be admitted. Even if all ongoing requests continue generating, a new request can be added when resources are available. Conversely, even if A has finished, C may need too many resources to join immediately. A rule that simply **adds one new request for each completed request is therefore insufficient.**
+Even if all ongoing requests keep generating, a new request can join whenever resources allow; conversely, even if A finishes, C cannot join immediately if its resource demand is too large. The scheduler therefore judges admission by actual available resources rather than by the number of completed requests.
 
 What, then, should the scheduler check to decide whether resources are sufficient?
 
@@ -61,7 +59,7 @@ We will therefore check **the number of tokens processed now** separately from *
 
 ### Tokens processed in this execution
 
-An engine can set an upper limit on the number of tokens included in one model execution. We will call this the **execution-token budget**. With a budget of 8, the total number of input tokens processed by the selected requests must be at most 8. This does not mean the GPU is physically limited to 8 tokens; it is a setting that limits the amount of work the engine executes.
+To keep per-step latency from growing too long, an engine can cap the maximum number of input tokens allowed in a single model execution. We call this the **execution-token budget**. With a budget of 8, the sum of input tokens across the selected requests stays within 8.
 
 The scheduler can count these tokens because it knows each request's current state. One Decode execution for B has 1 new input. If C's input length is 6, its Prefill processes 6 tokens. Selecting B and C therefore gives `1 + 6 = 7` tokens to process, within the budget of 8.
 
@@ -69,33 +67,40 @@ The scheduler can count these tokens because it knows each request's current sta
   <a href="/images/batching-and-scheduling/en/03-work-and-state.png"><img src="/images/batching-and-scheduling/en/03-work-and-state.png" alt="B retains KV for 6 existing positions and processes 1 new input, growing its KV to 7 positions. C processes 6 inputs and creates KV for 6 positions. The 7 tokens processed fit within the budget of 8, and the actual KV retained afterward occupies 13 positions, within the capacity of 24." /></a>
 </figure>
 
-The upper bar in Figure 3 shows the 7 tokens processed now. We do not count B's 6 previously processed positions again because their K/V is already cached. B's Attention does, however, read the earlier KV. The token budget counts newly processed positions; it does not fully represent KV reads and Attention computation, which vary with context length. This is why equal token counts do not always mean equal execution times.
+The upper bar in Figure 3 shows the 7 tokens processed now. Because K/V for B's 6 previously processed positions is already cached, those positions are not added to the new input token count. B's Attention still reads that past KV, however. Because the execution-token budget counts only newly processed positions, Attention's KV reads and actual execution time vary with context length even for the same token count.
+
+### Padding-free 1D token packing
+
+When grouping requests of different lengths into one batch—such as B (1 Decode token) and C (6 Prefill tokens) in Figure 3—fitting them into a 2D matrix of shape `[batch size 2, max length 6]` requires inserting 5 empty padding tokens after B, wasting substantial computation. To avoid this, modern inference engines use <strong>1D token packing (Flattened / Ragged Batch)</strong>, concatenating all current input tokens across requests along a single 1D token axis.
+
+In the example above, B's 1 token and C's 6 tokens are combined without padding into a single contiguous tensor of shape `[7, d]`. Because **linear operations (GEMM)**—such as Q/K/V projections, the output projection, and MLPs—have no cross-token dependencies, **all 7 tokens run in a single matrix multiplication**, maximizing weight reuse. Only **during the Attention stage** does the kernel receive each request's start offset and length metadata (cumulative sequence lengths) so that B's token attends exclusively to B's KV (7 positions) while C's 6 tokens attend exclusively within C's causal range.
+
+### Prefill–Decode interference, Chunked Prefill, and PD disaggregation
+
+Combining Prefill and Decode in the same step under continuous batching introduces a new latency problem. If C's input in the example above were 8,000 tokens instead of 6, B's lightweight 1-token Decode would have to wait until C's long Prefill completes. As a result, ongoing Decode requests streaming responses experience sudden spikes in inter-token latency (**ITL**)—a phenomenon known as **Prefill–Decode interference**.
+
+Modern serving systems mitigate this in two primary ways:
+
+- **Chunked Prefill**: Rather than running a long Prefill in a single step, the scheduler splits it across multiple steps in units of the **execution-token budget** (for example, 512–2,048 tokens). At each step, the engine allocates 1 token for each active Decode request first and fills only the remaining token budget with a Prefill chunk. This bounds per-step execution time, suppresses Decode ITL spikes, and still keeps linear operations in the compute-bound regime.
+- **PD Disaggregation (Prefill–Decode Disaggregation)**: Compute-bound Prefill and memory-bandwidth-bound Decode are separated onto dedicated nodes (or GPUs). Prefill instances compute the prompt's KV cache and transfer it to Decode instances over high-speed interconnects (such as NVLink or RDMA). This structurally eliminates interference from long Prefills on Decode latency and allows each stage to optimize its parallelism strategy and batch size independently.
 
 ### KV retained after execution
 
-Now consider the lower bar in Figure 3. B already has KV for 6 positions. Processing one new input adds that input's KV, bringing the total to 7. C processes its 6 inputs for the first time, creating KV for 6 new positions. The KV retained after execution therefore occupies `7 + 6 = 13` token positions.
+In the lower bar of Figure 3, B's 6 existing KV positions plus 1 new input position give 7 positions in total (following the boundary from [Inference and the KV Cache](/en/posts/inference-kv-cache/), KV for the next output token to be selected is computed on the following step). C processes its 6 inputs for the first time, creating KV for 6 new positions. Total KV retained after execution is therefore `7 + 6 = 13` token positions.
 
-The boundary of KV computation remains the same as in the earlier article. KV has not yet been created for the next output token that B will select from this execution's result. Only the KV for the one position supplied as input is added, so B's KV grows from 6 to 7 positions.
-
-Actual memory is managed in bytes. Once the model, KV storage data type, and related details are fixed, we can calculate the memory needed to store one token position's K/V across the layers. The engine determines how much memory it can use for KV after accounting for weights, computation workspace, and other needs, then checks the KV space required by each request.
-
-Here, we assume the same model and KV storage format, and express space as **the number of token positions whose KV it can store**. The KV capacity of 24 in the figure is the space available for KV, not the GPU's entire memory. These numbers illustrate the decision process rather than reproduce the settings of a particular engine.
+Actual memory is managed in bytes, and once the model and KV data type are fixed, the K/V size per token position can be calculated directly. After accounting for weights and workspace, the engine sets aside the remaining memory as a dedicated KV pool. Here, assuming the same model and KV format, we set KV capacity to **24 token positions** to walk through the decision process.
 
 The actual KV requirement is 13 positions, which fits within the total capacity of 24. But one more check remains: **that much space must actually be allocatable to the requests.** If some memory is already set aside for another request's future generation, it may be unavailable to C even though no data has been written there yet.
 
 ## Why reserve KV space in advance?
 
-Before examining the space available to C, let us consider why space that is not yet in use might be set aside in advance.
+The KV cache grows continuously while a request runs. Although a request's input length is known up front, its output length remains unknown until generation finishes.
 
-The KV cache keeps growing as a request progresses. Even if B currently has KV for 6 positions, processing the next input increases it to 7, and continued generation requires more space. The input length is known from the start, but it is difficult to know exactly when the output will end before generation begins.
+One approach is to **reserve KV space in advance for the maximum length a request is allowed to use**. For example, if a request may occupy at most 20 positions across input and generated KV combined, we allocate 20 positions to B from the start. Reservation does not precompute data; it claims a contiguous memory region in advance for writing B's future KV.
 
-One approach is to **allocate KV space in advance for the maximum length the request is allowed to use**. For example, if the KV stored for the input and during generation is allowed to occupy at most 20 positions in total, we can allocate space for all 20 positions to B from the outset. Reserving space does not mean computing data in advance; it means setting aside memory for B's future KV.
+Within that limit, B never needs to allocate additional space or relocate existing data as its KV grows. In particular, when a request's KV is stored in a single contiguous memory region, expanding in place is difficult once another request occupies adjacent memory, making maximum-length reservation a simple solution.
 
-Within the chosen length limit, B then needs no additional allocation each time its KV grows. This is particularly easy to manage when a request's KV is stored in one contiguous memory region: a sufficiently large region is allocated from the start. If only the currently needed size were allocated and another request occupied the adjacent space, expanding the same region could be difficult.
-
-The maximum length, however, differs from the length at which a request actually finishes. If B finishes before using all 20 positions, the remaining space will have gone unused. While generation is still in progress, there is also space that has not yet been filled. This reserved space is one of the problems with earlier KV management approaches described in the [PagedAttention paper](https://arxiv.org/html/2309.06180v1).
-
-Reserving a large region in advance is one way to manage KV. Not every inference engine must reserve space for the maximum length. Let us examine how this approach affects the processing of the next request.
+However, the maximum length differs from the actual completion length. If B finishes before using all 20 positions, the remainder goes unused, and unfilled space stays tied up throughout generation. This unused reserved space is the core inefficiency of conventional KV management highlighted in the [PagedAttention paper](https://arxiv.org/html/2309.06180v1).
 
 ## Unused reservations make new requests wait
 
@@ -113,6 +118,4 @@ Looking only at the actual data gives a different picture. As calculated earlier
 
 The scheduler therefore cannot stop at calculating token counts and KV requirements. It must also check whether the current memory management approach can actually allocate that space. C joins in Figure 2 because the required space can be allocated; Figure 4 shows the same admission blocked by reserved space.
 
-Even if continuous batching lets us change the set of requests at each execution, large unused reservations make it difficult to admit enough new requests. Updating batch membership frequently and using KV space efficiently are problems that must be addressed together.
-
-Could we allocate space as KV grows instead of reserving a large region for the maximum length? The next article, [KV Cache Management and PagedAttention](/en/posts/paged-kv-cache/), examines how to allocate KV in small units and read a request's KV even when its storage locations are not contiguous.
+Even if continuous batching can update batch membership at every step, large unused reservations prevent admitting enough new requests. Flexible batch composition and efficient KV memory allocation must be solved together. [KV Cache Management and PagedAttention](/en/posts/paged-kv-cache/) examines how to allocate KV space in small units as it grows rather than reserving the entire maximum length up front.

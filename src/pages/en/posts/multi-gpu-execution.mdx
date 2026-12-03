@@ -6,80 +6,78 @@ description: "Explore compute and memory across GPUs, distinguish capacity, late
 date: 2026-09-14
 ---
 
-In the [previous article](https://ai-systems-engineering.com/en/posts/model-performance-and-bottlenecks/), we explored the process of improving one operation, measuring the whole model again, and finding the next bottleneck. Alongside using the same GPU more efficiently, we could also consider adding resources according to memory requirements and performance goals.
+When a single GPU reaches its memory capacity or compute throughput limit, execution must scale across multiple GPUs. Adding GPUs increases compute units and HBM capacity linearly, yet **actual performance rarely scales in proportion to the number of GPUs**. The moment computation is split across devices, inter-GPU communication and synchronization waiting join the total execution time.
 
-Adding GPUs provides more compute units and memory. But **using those added resources requires deciding where to place data and computation.** So far, we have examined execution time mainly through memory traffic and computation within one GPU. When we divide computation across multiple GPUs, we also need to consider the time spent exchanging required data and waiting for another GPU's results to become ready. **Alongside memory traffic and computation within each GPU, communication and waiting between GPUs also affect overall performance.**
-
-This article first examines how compute units and memory are divided across multiple GPUs. We then distinguish running a larger model, finishing one request faster, and processing more requests. Finally, we explore the communication and waiting that connect divided computation, and why speed does not increase in proportion to the number of GPUs.
+The [previous article](/en/posts/model-performance-and-bottlenecks/) measured memory-movement and compute bottlenecks within a single GPU. In multi-GPU execution, we must track **inter-GPU communication and synchronization waits** alongside them.
 
 ## Each GPU's Compute Units and Memory
 
-So far, we have looked at fetching data from memory, computing, and storing results within one GPU. When we use two GPUs, each has its own compute units and memory. We need to distinguish data stored on GPU 0 from data stored on GPU 1 and check where the inputs required for each GPU's computation reside.
+With two GPUs, compute units and HBM exist independently on each device. We must distinguish data residing on GPU 0 from data on GPU 1 and manage where the inputs required by each GPU's computation live.
 
 [![GPU 0 and GPU 1 each have compute units and HBM. Blue arrows show memory traffic within each GPU, and purple arrows show data transfer between GPUs through an interconnect.](/images/multi-gpu-execution/en/01-gpus-and-interconnect.png)](/images/multi-gpu-execution/en/01-gpus-and-interconnect.png)
 
-In Figure 1, the blue arrows show the familiar movement of data within a GPU. The purple arrows show the path for exchanging data with another GPU. If GPU 1's next computation needs a result produced by GPU 0, that result must be transferred so GPU 1 can use it. **Communication is also data movement; here, its scope extends across GPUs.**
+In Figure 1, blue arrows represent intra-GPU memory movement, and purple arrows represent inter-GPU data transfer. If GPU 1's next computation requires an output produced by GPU 0, that value must cross the interconnect. **Communication is also data movement, with its scope extended from inside one GPU to across multiple GPUs.**
 
-Having more memory capacity across two GPUs does not automatically make an existing execution use one large memory. The execution software must manage which data is stored on which GPU and when to transfer data needed by another GPU. To show this relationship, the figure groups memory and compute units broadly, omitting the caches, shared memory, and registers within each GPU.
+Connecting multiple GPUs does not automatically unify their physical memory; each GPU retains its own separate address space. Execution software must explicitly manage which tensors reside on which GPU and when they are transferred.
 
-The paths connecting GPUs are also part of the execution conditions. GPUs within the same server and GPUs in different servers may use different communication paths. For example, NVIDIA's GPU communication library, [NCCL](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/overview.html), supports several connection types, including PCIe, NVLink, and networks between servers. Before considering specific communication methods, we start by looking at **where the data to be computed is located and which path it will travel**.
+The physical path connecting GPUs directly shapes performance. GPUs within the same server communicate over PCIe or NVLink (for example, 900 GB/s bidirectional on H200 SXM), whereas GPUs across different servers traverse the network. Communication libraries such as [NCCL](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/overview.html) abstract these transport layers, but designing an execution strategy still starts from **where data resides and which path it travels**.
 
 ## Three Reasons to Use Multiple GPUs
 
-The data we place and the computation we divide depend on why we are adding GPUs. Figure 2 distinguishes the intended benefit even when using the same two GPUs.
+Data placement and computation partitioning depend on why GPUs are added. Figure 2 contrasts three configurations that use the same two GPUs for different goals: capacity, latency, and throughput.
 
 [![The first panel stores a model across two GPUs. In the second, two GPUs divide the computation of one request and combine the results. In the third, each GPU holds a copy of the same model and processes a different request.](/images/multi-gpu-execution/en/02-three-goals.png)](/images/multi-gpu-execution/en/02-three-goals.png)
 
 ### Running a Larger Model
 
-If it is difficult to store the whole model on one GPU, we can distribute it across multiple GPUs. In the first panel of Figure 2, part A of the model is stored on GPU 0 and part B on GPU 1. Each GPU also needs intermediate values and workspace for its assigned computation, so we must check memory usage during execution as well as the size of the weights.
+When a model does not fit in a single GPU's HBM, it is partitioned across multiple GPUs. In the first panel of Figure 2, part A resides on GPU 0 and part B on GPU 1. Because each GPU also holds activations, KV cache, and workspace alongside weights, partitioning must account for total runtime memory usage.
 
-The intended benefit here is **the capacity to run a model that was difficult to fit on one GPU**. Dividing storage alone does not mean that computation proceeds simultaneously or that one request becomes faster. If B requires A's result before it can be computed, data must be transferred and computation executed according to that dependency.
+The primary goal here is **capacity to run a model that exceeds a single GPU**. Splitting storage alone does not speed up a single request: if B depends on A's output, the two parts execute sequentially according to that dependency.
 
 ### Finishing One Request Faster
 
-To reduce the time until one request finishes, we divide the parts of its computation that can run together. In the second panel, GPU 0 and GPU 1 perform computations A and B, then combine their results to finish the request.
+To reduce the latency of a single request, we split the computation within that request that can run in parallel. In the second panel, GPU 0 and GPU 1 execute computations A and B concurrently and then combine their results.
 
-Even if each GPU has less computation to do, time may be added to distribute inputs or collect results. To finish the request faster, **the time saved in computation must exceed the added communication and waiting**. What can be divided and which results must be collected depend on the original operation's dependencies.
+Even though each GPU computes less, distributing inputs and combining results adds communication time. Latency actually decreases only when **the compute time saved exceeds the added communication and waiting time**. What can be split and what must be combined are governed by the data dependencies of the underlying operation.
 
 ### Processing More Requests
 
-If the model fits on one GPU, we can place the same model on each GPU and assign different requests, as in the third panel. GPU 0 processes request A, and GPU 1 processes request B. Unlike dividing one request's computation in two, each GPU performs the model computation needed for its own request.
+If the model fits on one GPU, the third configuration replicates the same model on each GPU to serve independent requests concurrently: GPU 0 handles request A, and GPU 1 handles request B.
 
-The goal here is **to increase the number of requests completed in the same amount of time**. Even if each request's compute time stays the same, two GPUs can increase overall throughput by processing different requests together. This approach does not require collecting intermediate results within one request across GPUs, but we still need to decide which GPU handles each request.
+The goal here is **increasing throughput (requests completed per unit time)**. Per-request latency stays the same as on a single GPU, but because no intermediate results are exchanged across GPUs within a request, throughput scales without inter-GPU communication overhead.
 
-These three purposes can also occur together. For example, we can run one model across multiple GPUs and create several such GPU groups to process different requests. Distinguishing the required capacity, response time, and throughput goals first makes it easier to decide what placement is needed.
+Production deployments combine these three goals—for example, partitioning one model across a group of GPUs and replicating that group to serve multiple requests simultaneously. Identifying which goal takes priority among capacity, latency, and throughput is the first step in choosing a partitioning strategy.
 
 ## Communication Connects Divided Computation
 
-After dividing the model and computation, we must check **what form of input the next computation requires**. Having results on individual GPUs does not by itself let the model's next step execute immediately.
+After splitting computation, we must examine **what input shape the next operation expects**. Once each GPU finishes its local work, partial results must be assembled into the form required by the next step.
 
-For example, if two GPUs each finish one part of an output vector, the next computation may require a vector assembled from those pieces. In contrast, if we split the products within a single dot product into two groups, each GPU obtains a partial sum contributing to the same output value. We must add the two values to obtain the final output. **Joining pieces and adding partial sums for the same positions are different operations.**
+For example, if two GPUs compute the front and back halves of an output vector, the next step needs the concatenated vector. By contrast, if two GPUs split the products of a single dot product, each holds a partial sum for the same output position, so their values must be added (reduced) to produce the final output. **Concatenating slices and reducing partial sums for the same positions carry different communication semantics.**
 
-The transfer method also depends on whether only one GPU will use the final result or several GPUs will all use it. Communication operations that handle these differences include gathering data and adding partial results before distributing them. [NCCL's communication operations](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/collectives.html) also distinguish the meanings of these data exchanges. After first examining how communication executes, we will cover the names and specific flows of these operations in the articles on collective communication.
+The communication pattern also depends on whether the final result is needed by only one GPU or shared by all participating GPUs. [NCCL's collective communication operations](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/collectives.html) formalize these distinct gather, scatter, and reduction semantics.
 
-The placement of data and computation also affects communication volume. A placement that can use a result directly in the next computation requires different transfers from one that must fetch another GPU's results each time. We should therefore decide where to divide computation together with where to exchange data. Communication includes not only the time to move data, but also the cost of starting communication and coordinating the readiness of participating GPUs, so we need to consider both **the amount of data exchanged and the number of exchanges**.
+Partitioning boundaries directly determine both communication volume and frequency. A layout whose outputs feed directly into the next layer incurs far less communication than one that synchronizes across all GPUs at every step. Because communication cost includes startup latency and participant synchronization in addition to data transfer time, boundaries should be chosen to minimize both **transferred volume and call count**.
 
 ## Execution Time with Communication and Waiting
 
-How does dividing computation change the actual completion time? Figure 3 shows an example of splitting the same task that took 100ms on one GPU across two GPUs. The numbers are illustrative. We assume that each GPU computes at the same speed and that communication and result combination follow computation. Computation and communication do not overlap in this example.
+Figure 3 compares completion times when a task taking 100ms on a single GPU is split across two GPUs. This illustrative example assumes identical compute speed on both GPUs and no overlap between computation and communication.
 
 [![On one GPU, the full computation takes 100ms. With a balanced split, each GPU computes for 50ms, followed by 10ms of communication and combination, finishing in 60ms. With an uneven split, the GPU that computes for 30ms waits for 40ms; after the other GPU's 70ms computation, 10ms of communication and combination brings the total to 80ms.](/images/multi-gpu-execution/en/03-communication-and-waiting.png)](/images/multi-gpu-execution/en/03-communication-and-waiting.png)
 
 ### When Computation Is Split Evenly
 
-In the middle of Figure 3, the two GPUs each perform 50ms of computation simultaneously. Computation alone has been reduced from 100ms to 50ms. But transferring and combining results adds 10ms, so the total completion time is `50 + 10 = 60ms`. Even with two GPUs, the overall speedup is `100 ÷ 60 ≈ 1.67` times.
+In the middle timeline, both GPUs compute concurrently for 50ms and then spend 10ms on communication and combination, finishing in `50 + 10 = 60ms`. Doubling the GPUs yields a speedup of `100 ÷ 60 ≈ 1.67×`.
 
-The purple 10ms intervals in the two GPU rows represent **time spent participating in the same communication and combination**. One GPU's 10ms does not follow the other GPU's 10ms. Instead of adding the times of individual GPUs, we must look at when computation and transfer finish on the same time axis.
+The purple 10ms intervals in both GPU rows represent **a single communication-and-combination phase in which both GPUs participate simultaneously**. Overall completion must be read on a shared time axis rather than by summing per-GPU durations.
 
 ### When More Computation Falls on One GPU
 
-At the bottom of Figure 3, GPU 0 is assigned 30ms of computation and GPU 1 is assigned 70ms. GPU 0 finishes computing first, but GPU 1's result, which is needed for the next step, is not ready yet. GPU 0 therefore waits 40ms before joining the communication and combination. Checking that the work required for the next step has finished and coordinating the order in which work proceeds is **synchronization**. If another GPU's computation or data transfer has not finished yet, synchronization can involve waiting.
+In the bottom timeline, GPU 0 is assigned 30ms of work and GPU 1 is assigned 70ms. GPU 0 finishes in 30ms but waits 40ms because GPU 1's result is not yet ready for communication. Coordinating task completion so the next step can proceed is **synchronization**, and workload imbalance translates directly into idle waiting.
 
-The whole task finishes in 80ms: the slower computation's 70ms plus 10ms for communication and combination. GPU 0's 40ms wait overlaps with GPU 1's computation. We therefore do not add that waiting time to the 80ms again. **Even if one GPU finishes early, overall completion is delayed when the next step must wait for another GPU's result.**
+Total completion time is 80ms: the slowest GPU's 70ms computation plus 10ms for communication and combination. GPU 0's 40ms wait overlaps with GPU 1's computation and is not added a second time. **Under an uneven split, the slowest GPU (the straggler) dictates overall completion time.**
 
-To reduce this wait, we should examine whether the work can be divided more evenly or whether another task that does not depend on the awaited result can be performed. The same applies to communication. Once the required data is ready, there may be room to start communication and run computation that does not yet need its result alongside it. However, computation that requires the transfer to finish must wait for its completion.
+There are two ways to reduce waiting and exposed communication time: balance the workload to eliminate idle gaps, or overlap communication with independent computation that does not yet require the transferred result. Any computation that directly depends on the received values must still wait for communication to finish.
 
-With multiple GPUs, we consider **computation, memory traffic within each GPU, and communication between GPUs** together. We do not always add these three times separately; we check what proceeds concurrently and what makes the next task wait. Communication may also share resources with internal memory accesses, so the effect of overlapping execution must likewise be judged by the overall completion time.
+Multi-GPU execution time is determined by how **computation, intra-GPU memory movement, and inter-GPU communication** overlap on the timeline and where stalls occur. Because communication can contend with computation for memory or execution resources, overlap optimizations must always be judged by total completion time rather than individual phase durations.
 
-Just as we checked the overall bottleneck again after improving one part in the previous article, observation continues after adding GPUs. Communication may account for a larger share as compute time decreases, or work concentrated on a particular GPU may become the next target for improvement. The [next article](https://ai-systems-engineering.com/en/posts/gpu-communication-basics/) will prepare communication participants and buffers, then follow **a value produced on one GPU as another GPU receives it and uses it in the next computation**.
+The [next article](/en/posts/gpu-communication-basics/) walks through preparing communication participants and buffers, and traces the concrete execution flow of transferring a value from one GPU to feed a downstream computation on another.

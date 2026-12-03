@@ -6,11 +6,9 @@ description: "Follow one numerical example through branch normalization, compone
 date: 2026-09-28
 ---
 
-[HC and mHC](/en/posts/model-advanced-hc-mhc/) stored several representations of the same token in multiple streams. Each computation reads those representations to form one input and writes its fresh output back to the streams. mHC separately constrained the bypass path that mixes existing streams.
+[HC and mHC](/en/posts/model-advanced-hc-mhc/) stored multiple representations of the same token across streams and constrained the matrix that mixes them on the bypass path. Gated Residual (GR) also maintains multiple representations (branches), but **leaves the bypass originals unmixed, controls how much of each vector component is read, and distributes the fresh output back onto those originals.**
 
-Gated Residual (GR) also maintains multiple representations. What changes is <strong>how it controls the read for each vector component and adds fresh results to the original representations</strong>. Interpreting a gate as removing a fraction of the previous representation can easily confuse the read and write paths. We will separate those paths, then follow one numerical example through to the end.
-
-Here, GR means the design in [Section 2.2 of the Qwen3.8-Flash-Next report](https://arxiv.org/html/2608.30320v1#S2.SS2). We will not treat every similarly named gated residual variant as the same rule. The report uses four branches; the figures reduce this to two to make the calculation easier to follow. A branch here is the path that carries a representation of the same token, called a stream in the previous article.
+The GR design covered here follows [Section 2.2 of the Qwen3.8-Flash-Next report](https://arxiv.org/html/2608.30320v1#S2.SS2). Reducing the report's four-branch configuration to two, we trace the bypass, read, and write paths through a single numerical example. A branch here plays the same role as a stream in the previous article: a path carrying a token's representation through model depth.
 
 ## Bypass and read paths
 
@@ -20,7 +18,7 @@ In Figure 1, both mHC and GR combine multiple representations into one input to 
 
 In mHC, <math><msub><mi>H</mi><mtext>res</mtext></msub></math> on the bypass mixes the existing streams. GR's bypass passes each original branch through unchanged. The newly computed value is added to that original. This GR therefore has no direct branch mixing corresponding to mHC's bypass mixing matrix.
 
-That does not make the branches independent models. The read uses information from multiple branches together, and several branches receive the result of a shared F. <strong>Directly mixing bypass paths is different from interaction through reading and computation.</strong>
+Even without direct mixing on the bypass, branches still interact: the read draws on information from all branches together, and multiple branches share the output of a single F. **Direct bypass mixing should be distinguished from interaction through reading and computation.**
 
 The read also differs. In the previous article, mHC multiplied each stream by one scalar. GR normalizes each branch and multiplies individual components by different gates. It can read some components of the same branch more strongly than others.
 
@@ -30,13 +28,13 @@ Let the originals be <math><msub><mi>R</mi><mn>1</mn></msub></math> = [2, 2] and
 
 <a href="/images/model-advanced-gated-residual/en/01-normalize-and-read.png?v=fc81cda3824e" id="figure-2"><picture><source width="720" height="2642" media="(max-width: 600px)" srcSet="/images/model-advanced-gated-residual/en/01-normalize-and-read-mobile.png?v=bc3385bf9b9d" /><img width="2400" height="2182" src="/images/model-advanced-gated-residual/en/01-normalize-and-read.png?v=fc81cda3824e" alt="Two branches [2,2] and [4,−4] normalize separately to [1,1] and [1,−1]. Both normalized vectors enter the read controller. Example gates [.8,.2] and [.4,.6] multiply componentwise; averaging the two gated vectors yields [.6,−.2]." loading="lazy" /></picture></a>
 
-First, apply RMSNorm separately to each branch. To simplify the calculation, set the learned gain to one and omit the small stabilizing constant ε. The RMS of [2, 2] is √((4 + 4) / 2) = 2, so dividing gives [1, 1]. The RMS of [4, −4] is 4, giving [1, −1]. Normalization does not merge the two branches into one.
+First, apply RMSNorm independently to each branch. To simplify the calculation, set the learned gain to one and omit the small stabilizing constant ε. The RMS of [2, 2] is √((4 + 4) / 2) = 2, so dividing gives [1, 1]. The RMS of [4, −4] is 4, giving [1, −1].
 
-A hat over R in the figure denotes a normalized value. Subsequent reads use these values, but the originals [2, 2] and [4, −4] continue along the bypass in the preceding figure. The originals are also where the fresh output will be added later.
+A hat over R in the figure denotes a normalized value. Subsequent reads use these values, while the originals [2, 2] and [4, −4] continue along the bypass in the preceding figure and later receive the fresh output.
 
-The controller sees all normalized branches together and produces a gate for each branch and component. It is a learned transformation that computes coefficients for each input, not a process that retrains controller weights during inference. The internal projections in Equation (31) of the report are folded into the controller box.
+The controller receives all normalized branches together and uses learned weights to dynamically compute branch- and component-specific gates for the current input. The internal projections in Equation (31) of the report are folded into the controller box.
 
-Suppose the gates for this input are <math><msub><mi>G</mi><mn>1</mn></msub></math> = [0.8, 0.2] and <math><msub><mi>G</mi><mn>2</mn></msub></math> = [0.4, 0.6]. These are illustrative controller outputs. They cannot be calculated from the two originals alone without the controller's weights.
+Suppose the controller outputs gates <math><msub><mi>G</mi><mn>1</mn></msub></math> = [0.8, 0.2] and <math><msub><mi>G</mi><mn>2</mn></msub></math> = [0.4, 0.6] for this input.
 
 | Branch | Normalized value | Componentwise gate | Componentwise product |
 |---|---|---|---|
@@ -49,9 +47,9 @@ Next, add the two results and divide by the branch count, two.
 
 <math display="block"><mrow><mi>x</mi><mo>=</mo><mfrac><mrow><mo>[</mo><mn>0.8</mn><mo>,</mo><mn>0.2</mn><mo>]</mo><mo>+</mo><mo>[</mo><mn>0.4</mn><mo>,</mo><mo>−</mo><mn>0.6</mn><mo>]</mo></mrow><mn>2</mn></mfrac><mo>=</mo><mo>[</mo><mn>0.6</mn><mo>,</mo><mo>−</mo><mn>0.2</mn><mo>]</mo></mrow></math>
 
-This x goes into F. For n branches, the same procedure sums their gated values and divides by n. <strong>The divisor is not the sum of the gates.</strong> In this example, the gates sum to 1.2 for the first component and 0.8 for the second, but both components are divided by the branch count of two.
+This x goes into F. For n branches, the same procedure sums the gated results across branches and **always divides by the branch count n, rather than normalizing by the sum of the gates.** In this example, the gates sum to 1.2 for the first component and 0.8 for the second, yet both components are divided by the branch count of two.
 
-The read gates come from a sigmoid, without a softmax that makes them sum to one across branches. It is therefore more accurate to interpret them as scales for normalized components than as probabilities of selecting the two branches. A small gate means that a component contributes less to F's input, not that the component has been deleted from the original.
+Because read gates are produced by a sigmoid rather than a softmax, they do not sum to one across branches. Each gate is best understood as an independent multiplier on a normalized component rather than a selection probability. A small gate simply means that the component contributes less to F's input, while the original on the bypass remains intact.
 
 ## Writing fresh output to the originals
 
@@ -76,7 +74,7 @@ Let <math><msub><mi>R</mi><mi>i</mi></msub></math> be the original value of bran
 
 The scale multiplies the fresh output y. It does not multiply the original <math><msub><mi>R</mi><mi>i</mi></msub></math>. A small <math><msub><mi>s</mi><mi>i</mi></msub></math> therefore means <strong>a smaller fresh contribution added to the original</strong>, rather than retaining only a small portion of that original. In the limiting case as the scale approaches zero, the branch passes onward a value close to its original.
 
-A positive scale does not mean that every component increases. In the example, the second component of the first branch decreases from 2 to 1.7 because the added contribution is −0.3. The signs of both the coefficient and the vector components matter.
+Even when the write scale is positive, a negative component in y decreases that component. In the example, the second component of the first branch drops from 2 to 1.7 after adding −0.3. Both the sign of the coefficient and the signs of the vector components matter.
 
 ## Distinguishing gates from retention
 
@@ -92,10 +90,8 @@ The earlier state updates also followed the token sequence, while this residual 
 
 ## The cost and purpose of finer reads
 
-GR combines the capacity of multiple representations with flexibility in deciding what to read from them. It can scale individual components within one branch differently while carrying the original unchanged on the bypass. Rather than summarizing it only as “how much information passes from the previous layer,” it helps to separate <strong>what is read for the current computation from how much of its result is written</strong>.
+GR combines the capacity of multiple representations with fine-grained flexibility in what to read from them. It can scale individual components within a branch differently while keeping the original bypass intact. Separating the design into **what is read for the current computation and how much of its output is written back** makes the structure clear.
 
-Storage and memory traffic remain because multiple branches are maintained. Branchwise normalization and the gate controller also require computation. Removing the bypass mixing matrix alone does not establish that GR is faster than mHC in every setting. Cost must be checked for the branch count, dimension, kernel organization, and phase of training or inference.
+Maintaining multiple branches still incurs storage and memory traffic costs. Removing the bypass mixing matrix is offset by branchwise normalization and controller computation, so actual runtime differences relative to mHC depend on branch count, hidden dimension, kernel fusion, and whether the model is in training or inference. Empirical training-stability comparisons appear in [Section 3.3 of the report](https://arxiv.org/html/2608.30320v1#S3.SS3).
 
-The report's stability discussion relies on [separate comparison experiments in Section 3.3](https://arxiv.org/html/2608.30320v1#S3.SS3). Reducing a value with a gate in this numerical example does not prove stability for the entire model. A calculation that explains the structure and an actual training result are different kinds of evidence.
-
-[The next article on Attention Residuals](/en/posts/model-advanced-attention-residuals/) changes the storage scheme. Instead of repeatedly updating a few branches, it retains fresh outputs from earlier layers and computes how much of each the next layer should read.
+Next, [Attention Residuals](/en/posts/model-advanced-attention-residuals/) replaces repeated updates to a fixed set of branches with storing fresh outputs from earlier layers and letting each subsequent layer selectively read the ones it needs.

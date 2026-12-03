@@ -6,7 +6,7 @@ description: "Explore Q, K and V projections, the organization of multiple heads
 date: 2026-09-09
 ---
 
-In the previous article, we saw that Attention combines information across tokens, while an MLP operates independently on each token’s vector. This article looks at the **projections** on the input and output sides of Attention. We will follow how the input becomes Q, K and V, how multiple heads are grouped within these vectors, and how the output projection combines the results from the heads.
+From a single input representation `X`, Attention must determine which past tokens to attend to and gather information from those positions. To do this, a **projection** stage maps the input vector into **Query, Key, and Value** roles and splits them into multiple independent representation subspaces (heads). This chapter details the Q, K, and V projections, multi-head partitioning, and the output projection that recombines the head results.
 
 ## The Overall Flow of Attention
 
@@ -14,9 +14,9 @@ We can divide Attention into **Q, K and V projections → Core Attention → out
 
 [![Q, K and V are computed separately from input X and passed to Core Attention. The output projection transforms the Attention result H into Y. X, Q, K, V, H and Y all have three rows and eight columns.](/images/attention-projections/en/01-attention-overview.png)](/images/attention-projections/en/01-attention-overview.png)
 
-As in the previous article, **each row of input X is one token’s vector**. With T tokens and model dimension d, X has shape T × d. We will use a basic MHA (Multi-Head Attention) configuration in which Q, K and V each have a total dimension of d. In the figures, T = 3 and d = 8, so X, Q, K and V all have shape 3 × 8. The batch dimension is omitted.
+**Each row of input X is one token’s vector.** With T tokens and model dimension d, X has shape T × d. We use a basic MHA (Multi-Head Attention) configuration in which Q, K and V each have a total dimension of d. In the figures, T = 3 and d = 8, so X, Q, K and V all have shape 3 × 8. The batch dimension is omitted.
 
-The Core Attention result H and the output projection result Y also have shape T × d. **The input and output shapes stay the same, but the computations transform the values of their components.** This article focuses on the projections on either side and the shapes of the vectors that pass between them.
+The Core Attention result H and the output projection result Y also have shape T × d. **The input and output shapes stay the same, but the computations transform the values of their components.** Here, we focus on the projections on either side and the shapes of the tensors passing between them.
 
 Of these three stages, **Core Attention performs the computation that combines information across tokens.** The Q, K and V projections and the output projection operate independently on each token’s vector. What the output projection combines is the results of multiple heads at the same token position.
 
@@ -38,7 +38,7 @@ Following the highlighted third row, the input for token 3 produces the third ro
 
 With model dimension d and h heads, the dimension dh of one head in this configuration is `d / h`. In the figures, d = 8 and h = 2, so dh = 4. The first four components of Q belong to Head 1 and the last four to Head 2; K and V are grouped in the same way. For all tokens together, this means **viewing T × d as T × h × dh**. It is a reshape from `3 × 8` to `3 × 2 × 4`, and this grouping itself requires no additional matrix multiplication.
 
-Each head uses all d components of the input vector and is computed with different weights.
+Each head uses all d components of the input vector and is computed with different weights. To reduce KV memory pressure, modern models widely adopt GQA (Grouped-Query Attention), which uses fewer K and V heads than Q heads—for instance, Full Attention in **Qwen3.5-9B** uses `h_q = 16` and `h_kv = 4` with `d = 4,096` and `d_h = 256`—a variant we examine in detail in the inference section.
 
 ## Output Projection: Combining Results From Multiple Heads
 
@@ -50,4 +50,4 @@ The output projection computes `Y = H × Wo`. H has shape T × d and Wo has shap
 
 Wo is applied identically to every token. Adding the resulting d-dimensional output Y to residual input R at the same position gives `R + Y`, which passes to the next stage.
 
-In this article, we followed how the same input becomes Q, K and V, how their components are grouped into multiple heads, and how the output projection combines the heads’ results. **The Q, K and V projections create the vectors each head will use, and the output projection combines the results from the heads.** In the next article, we will examine the internal computation of Core Attention that we left out here. We will focus on one head and explain how Q and K produce scores, how those scores become weights, and how those weights are used to gather V.
+In summary, **the Q, K, and V projections split the same input into each head's Query, Key, and Value, and the output projection recombines the multi-head results back into the model dimension.** From a systems perspective, production runtimes concatenate `Wq`, `Wk`, and `Wv` into a single weight matrix for a **fused QKV projection**, computing all three in one matrix multiplication to cut kernel launch overhead and memory reads; during inference, the computed `K` and `V` are stored in the **KV cache** for reuse in subsequent token generation. In the next chapter, we examine Core Attention itself: scoring Q against K and computing the weighted sum of V.

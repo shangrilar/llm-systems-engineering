@@ -6,54 +6,63 @@ description: "Replicate a model across GPUs, distribute inputs, and distinguish 
 date: 2026-09-18
 ---
 
-A straightforward way to use more GPUs is to prepare more copies of the same model. It resembles several people using the same tools to handle different jobs. This is **data parallelism, or DP**.
+When an entire model fits comfortably in a single GPU's memory, the simplest and most communication-efficient way to scale across multiple GPUs is to **replicate the same model on every GPU and partition different inputs across them**. This strategy is **Data Parallelism (DP)**. For example, **Qwen3.5-9B** (~18 GB in BF16 weights) fits easily on a single **H200 SXM** (141 GB HBM3e), making DP replication the first choice for scaling inference throughput.
 
-We will first examine model and input placement, then compare inference with fixed weights against training that updates them. Finally, we will examine how dividing inputs increases request throughput in inference and data throughput in training. The examples use an ordinary dense model that applies the same set of weights to each input token.
+Using a dense model as our baseline, we cover DP's data placement, how inference and training differ in communication, and how DP affects throughput and latency.
 
 ## Replicating the Model and Dividing Inputs
 
-Assume four GPUs each hold the entire model W. Send request A to GPU 0, B to GPU 1, and so on. Each GPU runs its own request through the model from beginning to end.
+Four GPUs each store the full model weights `W`, and requests A–D are distributed across them. Each GPU runs its assigned input independently through the entire model from start to finish.
 
 [![Each GPU stores full model W and independently processes one of requests A–D.](/images/data-parallelism/en/01-replicas.png)](/images/data-parallelism/en/01-replicas.png)
 
-What is partitioned is **the input assigned to each replica**, rather than model layers or weight shards. Basic DP therefore does not reduce per-GPU weight memory. It cannot make a model that exceeds one GPU’s capacity fit in that placement.
-
-If the model fits and there are enough requests, multiple GPUs can work at once. This does not restrict each GPU to one request: each replica may batch multiple inputs. Batch size and input distribution affect the resulting throughput.
+What gets partitioned is **the input data**, not model weights. Basic DP therefore does not reduce per-GPU weight memory and cannot by itself run a model that exceeds one GPU's capacity. When the model does fit and request volume is sufficient, each replica batches multiple requests concurrently to scale total throughput.
 
 ## Distributing Inference Requests
 
-Inference computes results using prepared weights. With fixed weights and independent requests, replicas do not need to All-Reduce every computed result: request A does not depend on request B’s output.
+Because inference evaluates independent requests with fixed weights, dense-model DP requires no All-Reduce communication between replicas.
 
-A dispatcher must instead choose a replica for each request. Round-robin assignment is possible, but different input and output lengths mean equal request counts need not represent equal work. Sending more long requests to an already busy GPU can increase queueing.
-
-If a request spans multiple computations, its state must also be managed. A request generating tokens one at a time can reuse previously computed information, so sending each next computation to an arbitrary replica is not sufficient. State must remain available or be transferred appropriately. [vLLM’s data-parallel deployment documentation](https://docs.vllm.ai/en/latest/serving/data_parallel_deployment/) gives practical request-distribution examples. Unlike our independent dense replicas, configurations involving MoE may introduce additional communication relationships.
+Instead, the **router** (load balancer) that assigns requests to replicas becomes critical. Because input and output lengths vary across requests, naive round-robin dispatch can pile long requests onto one GPU and inflate queueing latency. In addition, autoregressive generation relies on maintaining each request's **KV cache**, so subsequent decode steps must route back to the same replica (or one to which state has been migrated) ([vLLM data-parallel deployment](https://docs.vllm.ai/en/latest/serving/data_parallel_deployment/)). In MoE models, DP replicas can also combine with additional communication for expert routing.
 
 ## Combining Gradients During Training
 
-Training evaluates a model’s prediction and updates its weights. A **gradient** helps determine the direction and magnitude of a weight change that reduces the loss. Different inputs can produce different gradients even when replicas start with identical weights.
-
-If every GPU applies only its local gradient, replicas diverge. To train one model together, they combine input contributions and apply the same update. Consider averaging mean gradients computed from equally sized local batches.
+During training, each replica computes loss and gradients on a different mini-batch. Applying local gradients independently would cause replica weights to diverge, so **all replicas must average their gradients via All-Reduce and apply the identical weight update**.
 
 [![Average gradients 2 and 6 to get 4; both GPUs update weight 10 to 9.6.](/images/data-parallelism/en/02-gradients.png)](/images/data-parallelism/en/02-gradients.png)
 
-The figure starts with one weight at 10 and gradients 2 and 6 on the two GPUs. All-Reduce their sum and divide by two to obtain the same mean, 4, on both. With learning rate 0.1, a simple SGD update subtracts a scaled gradient, leaving both weights at 9.6. SGD is one method for updating weights.
+Figure 2 shows a weight starting at `10` with local gradients `2` and `6` on two GPUs; All-Reduce produces the mean `4`, and an SGD step with learning rate `0.1` updates both copies to `9.6`.
 
-[PyTorch DDP](https://docs.pytorch.org/docs/2.14/generated/torch.nn.parallel.DistributedDataParallel.html) synchronizes gradients between replicas. Implementations may group gradients or communicate those already available while computation continues. They need not wait for every computation and then perform exactly one communication as the simplified figure might suggest. Different local batch sizes or loss sum/mean conventions require checking the appropriate weighting and division.
+In practice, [PyTorch DDP](https://docs.pytorch.org/docs/2.14/generated/torch.nn.parallel.DistributedDataParallel.html) does not wait for the entire backward pass to finish before communicating—it groups gradients into buckets and **overlaps backward computation with All-Reduce communication**. When micro-batch sizes differ across GPUs or loss reduction conventions vary, gradient weighting must be adjusted accordingly.
+
+## Reducing Memory Redundancy with ZeRO and FSDP
+
+Standard DDP duplicates the full model weights, gradients, and optimizer states on every GPU. Training a model with `Ψ` parameters using mixed-precision Adam requires BF16 weights (`2Ψ`), BF16 gradients (`2Ψ`), and FP32 master weights plus first and second moments (`12Ψ`), totaling `16Ψ` bytes of model states per GPU. For example, **Qwen3.5-9B** (`Ψ ≈ 9B`) needs only ~18 GB for inference weights, yet its training model states reach ~144 GB—exceeding a single **H200 SXM** (141 GB) before even counting activations.
+
+As seen in the [previous article](/en/posts/collective-ring-tree/), All-Reduce decomposes into **Reduce-Scatter** followed by **All-Gather**. **ZeRO (Zero Redundancy Optimizer)** ([Rajbhandari et al., 2020](https://arxiv.org/abs/1910.02054)) and PyTorch **FSDP (Fully Sharded Data Parallel)** split All-Reduce into those two phases and shard redundant model states across `N` GPUs, cutting per-GPU model-state memory by up to `1 / N`:
+
+- **ZeRO Stage 1 (Optimizer state sharding)**: After backpropagation, instead of a full All-Reduce, a **Reduce-Scatter** aggregates only each GPU's assigned `1 / N` slice of averaged gradients. Each GPU stores and updates only its shard of optimizer states, then broadcasts updated weights via **All-Gather**. Optimizer memory drops by `1 / N`, while total communication stays at `2Ψ`, the same as standard DDP.
+- **ZeRO Stage 2 (+ Gradient sharding)**: Gradients are aggregated to their owning GPUs via Reduce-Scatter as soon as they are computed, and non-owned gradients are immediately freed. Both optimizer states and gradients shrink by `1 / N`, still with `2Ψ` total communication.
+- **ZeRO Stage 3 / FSDP (+ Parameter sharding)**: Weights themselves are sharded `1 / N` across GPUs. Just before computing each layer in the forward pass, GPUs temporarily reconstruct its weights via **All-Gather** (`Ψ`) and discard them afterward; in the backward pass, they reconstruct weights again via **All-Gather** (`Ψ`) to compute gradients and aggregate them with **Reduce-Scatter** (`Ψ`). All model-state memory shrinks by `1 / N`, at the cost of an extra forward All-Gather that raises per-step communication by 1.5× to `3Ψ`.
+
+| Method | Sharded per GPU | Model-State Memory per GPU (Mixed-Precision Adam) | Per-Step Communication per GPU |
+| :--- | :--- | :--- | :--- |
+| Standard DDP | None (full replication) | `2Ψ + 2Ψ + 12Ψ = 16Ψ` | `2Ψ` (All-Reduce) |
+| ZeRO Stage 1 | Optimizer states | `2Ψ + 2Ψ + 12Ψ / N` | `2Ψ` (Reduce-Scatter + All-Gather) |
+| ZeRO Stage 2 | Optimizer + Gradients | `2Ψ + (2Ψ + 12Ψ) / N` | `2Ψ` (Reduce-Scatter + All-Gather) |
+| ZeRO Stage 3 / FSDP | Optimizer + Gradients + Parameters | `16Ψ / N` | `3Ψ` (All-Gather × 2 + Reduce-Scatter) |
+
+In ZeRO Stage 3 and FSDP, prefetching the next layer's weight All-Gather concurrently with the current layer's computation—and overlapping backward Reduce-Scatter with computation—hides much of the additional `1Ψ` communication overhead.
 
 ## Increasing Throughput by Dividing Inputs
 
-**DP distributes different inputs across replicas so they can complete more work in the same time.** In inference, we can examine this benefit through the number of requests completed; in training, through the amount of data processed. Work processed per unit time is called throughput.
-
-In inference, each replica handles different requests. The example below assumes four requests arrive together and each takes the same time to compute.
+**DP scales throughput**: completed requests per unit time in inference, and tokens processed per step in training.
 
 [![One GPU finishes in four slots; two GPUs finish in two, while each request executes for one slot.](/images/data-parallelism/en/03-throughput.png)](/images/data-parallelism/en/03-throughput.png)
 
-One GPU finishes four requests in four slots, while two GPUs finish them in two. **All requests finish sooner, but each request still computes for one slot.** The computation of an individual request has not been split. However, user-visible response time includes waiting before computation, so starting later requests earlier can also reduce their response time.
+As shown in Figure 3, when four requests arrive simultaneously, two GPUs halve total completion time to two slots. **The pure compute time of an individual request (one slot) does not change**, though reduced queueing delay can still improve user-perceived latency.
 
-In training, replicas compute on different training data and combine their gradients to update the weights. Consider a workload where one GPU processes eight inputs before an update. If two GPUs each process eight inputs and combine their gradients, **a single update can reflect sixteen inputs in total**. This increases the total amount of data used at once while keeping each GPU’s share unchanged. In this example, the total number of inputs used for one update is the **global batch size**.
+In training, DP can either scale the **global batch size** proportionally (e.g., 8 samples per GPU × 2 GPUs = 16) or hold global batch size fixed while shrinking per-GPU batch size to shorten step time. Growing global batch size raises token throughput but also alters optimization convergence, so evaluate it alongside time-to-accuracy.
 
-The global batch does not have to grow. We can keep eight inputs in total and have two GPUs compute four each. Here, the aim is to complete the same amount of computation sooner. Conversely, increasing the global batch also changes how much data each update uses, so higher data throughput does not imply a proportional reduction in the time needed to reach a target level of model performance.
+Actual throughput scaling depends on input supply, per-GPU batching efficiency, and—in training—straggler waits and gradient synchronization cost.
 
-In either case, throughput need not grow in proportion to GPU count. Too little input can leave GPUs idle, and smaller per-GPU batches may reduce compute efficiency. In training, waiting for the slowest participant’s gradients and synchronization costs also matter. **Evaluate DP using request throughput and response time for inference, and data throughput together with global batch size for training.**
-
-A model too large to replicate, or a need to divide computation for the same input, calls for another placement. [TP: Split One Operation Across GPUs](/en/posts/tensor-parallelism/) examines the communication created by partitioning a matrix multiplication.
+When a model does not fit on one GPU or when the pure compute latency of a single request must be reduced, the model's own operations must be split. The [next article](/en/posts/tensor-parallelism/) examines **Tensor Parallelism (TP)**, which partitions individual matrix multiplications across GPUs, and its communication cost.

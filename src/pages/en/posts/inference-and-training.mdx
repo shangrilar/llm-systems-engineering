@@ -6,21 +6,17 @@ description: "Compare training on prepared data with inference responding to new
 date: 2026-09-19
 ---
 
-Having examined what a model computes and how a GPU executes that computation, we can now ask **which inputs arrive and in what order the computation repeats**. Even with the same Transformer, training on prepared data and answering user requests whose arrival times are unknown place different conditions on how we organize execution.
-
-To describe these tasks, we must consider **inputs, computation, retained state, repetition, and goals** alongside the model’s name and size. Together, these make up a workload.
-
-This article first examines how being able to prepare inputs in advance changes the execution plan. We will then compare token generation during inference with weight updates during training and look at the state each process retains. Finally, we will connect these ideas to the inference engine’s work, from receiving a new request to completing its response. Our comparison uses next-token training on prepared token sequences and inference that generates text for user requests with fixed model weights.
+Even when running the same Transformer model, training weights on prepared data and answering real-time user requests pose different problems for the system. Model architecture and parameter count alone cannot explain execution behavior; we must consider **how inputs arrive, what computation is performed, what state is retained, how execution repeats, and what performance goals apply**. Together, these conditions define a **workload**.
 
 ## Training data and inference requests
 
-The first difference in organizing a workload is **when we know the inputs to process**. If training data is ready, we can take the inputs and targets for each execution from that data. We can also plan which examples to group together and in what order to process them. The model does not have to generate an earlier answer before we can know the next training input.
+The first difference between workloads is **when the inputs to process become known**. When training on a prepared dataset, we can fetch the inputs and targets for each step in advance and plan batch composition and processing order ahead of time.
 
-In **online inference**, which receives user requests in real time, we cannot know in advance when future requests will arrive or what their content and length will be. Once a request arrives, its input is known, but new requests keep arriving while existing ones are in progress. The number of tokens a request will actually generate before ending may also be unknown when it starts.
+In **online inference**, which receives user requests in real time, neither arrival times nor input lengths are known in advance. Even after a request arrives and its input is fixed, the actual number of tokens it will generate remains unknown until an end-of-sequence token is produced.
 
-For example, while the engine is answering request A, request B may arrive asking for a summary of a long document, followed by a short question C. The engine must continually consider both ongoing work and new requests to decide what to process first and how many requests to execute together. An important difference in online inference workloads is **the shift from planning how to process prepared data to planning around requests that change during execution**.
+For example, while the engine is answering request A, request B arrives to summarize a long document, followed by a short question C. The engine must continually evaluate ongoing and incoming requests together, deciding what to process first and how many requests to execute concurrently. **Shifting from pre-planned data processing to dynamic scheduling around requests that change during execution** is the defining characteristic of online inference.
 
-Inference can also process inputs collected in advance, such as a list of documents to summarize. In this offline setting, the upcoming inputs are known, but the computation that generates answers still differs from training computation that updates weights. Here, we focus on request management in online inference and compare it with training on prepared data.
+In offline inference, which processes a pre-collected list of documents in bulk, inputs are known in advance, yet sequential token-generation computation still differs from training computation that updates weights. The table below summarizes the differences between online inference and training on prepared data.
 
 | Aspect | Inference: online generation | Training: prepared data |
 | --- | --- | --- |
@@ -28,10 +24,10 @@ Inference can also process inputs collected in advance, such as a list of docume
 | Input | The prompt and outputs selected so far | A known token sequence containing the targets |
 | Compute | Forward pass and next-token selection | Forward pass, loss, backward pass, and weight update |
 | Repetition | Continue generation using the selected token | Continue training on the next data batch |
-| Main state | Per-request token history and reusable KV | Activations needed for the backward pass, gradients, and optimizer state |
+| Main state | Model weights, per-request token history, and reusable KV cache | Model weights, activations for the backward pass, gradients, and optimizer state |
 | Execution goals | Response time, throughput, and cost | Make progress with the available resources while maintaining training quality |
 
-The model defines the computation on given tensors. The engine prepares the required inputs and state and repeats that computation. We will examine training-engine design in detail when we turn to training.
+The model defines the computation on given tensors, and the engine prepares the required inputs and state to repeat that computation. We examine training-engine design in detail in the training series.
 
 ## Token generation and weight updates
 
@@ -55,13 +51,13 @@ Some information must remain available for the next task even after a model comp
 
 Training retains **activations**, intermediate values from the forward pass needed for the backward pass. It also needs **gradients** of the weights and **optimizer state**, such as accumulated statistics used to update the weights. Together with the weights, these values are major components of GPU memory use. Exactly what is stored, and how much, depends on the training method and optimizer: some activations may be recomputed when needed, or state may be placed in other memory.
 
-Inference performs neither the backward pass nor weight updates, so it does not need gradients or optimizer state. Instead, the **KV cache** of requests being generated occupies GPU memory. A KV cache **stores keys and values from earlier tokens for reuse when generating the next token**. For now, the key point is that these values remain available as generation continues. The next article, [Inference and the KV Cache](/en/posts/inference-kv-cache/), will explain what is stored and how it is reused.
+Inference performs neither the backward pass nor weight updates, so it does not need gradients or optimizer state. Instead, the **KV cache** of active requests occupies GPU memory. The KV cache **stores keys and values from past tokens for reuse when generating the next token**. What is stored and how it is reused are covered in detail in [Inference and the KV Cache](/en/posts/inference-kv-cache/).
 
 [![Both training and inference need model weights, intermediate values, and workspace during execution. Training retains activations for the backward pass, gradients, and optimizer state, while inference retains a KV cache for subsequent generation. Box sizes do not represent actual memory proportions.](/images/inference-and-training/en/03-memory-state.png)](/images/inference-and-training/en/03-memory-state.png)
 
-The figure compares major components; box sizes do not represent their actual shares of memory use. Inference also needs intermediate values and workspace for the current computation. The distinction to notice is why values are retained: training activations support the backward pass, while the KV cache supports subsequent generation.
+Inference also requires intermediate values and workspace for the current step’s computation. The key difference is the purpose of long-term retention: training keeps activations for the backward pass, whereas inference keeps the KV cache for subsequent token generation.
 
-Even when requests share the same model weights, the space needed for the KV cache grows as more requests run concurrently or each request retains a longer context. **The KV cache is not always larger than the weights, but it is an important source of memory use that grows with requests.** Knowing that the model weights fit on a GPU is therefore not enough to determine how many requests it can handle together.
+Even when requests share the same model weights, KV cache usage grows rapidly as concurrent requests increase or each request’s context lengthens. Inference concurrency capacity therefore depends on both model weight size and per-request KV cache size.
 
 Alongside this computational state, the engine manages each request’s input, selected output tokens, progress, and stopping conditions. Requests A and B can use the same model weights while retaining their own progress separately. This distinction will matter when we examine batching and scheduling.
 
@@ -75,18 +71,16 @@ After input preparation, a new request enters a waiting queue. The engine select
 
 Selection considers both the number of tokens to process in the current execution and the space available for KV storage. Adding more computation makes a step longer, while insufficient storage prevents the engine from retaining its results. Work selection and resource allocation must be coordinated.
 
-After model execution, the engine incorporates newly computed KV and selected output tokens into request state. It delivers output to the user, and unfinished requests return to the set of candidates for the next step. Completed or canceled requests return resources that are no longer needed. Output delivery can overlap with the next computation, so the figure does not prescribe the exact function-call order of a particular engine.
+After model execution, the engine incorporates newly computed KV and selected output tokens into request state. It delivers output to the user, and unfinished requests return to the set of candidates for the next step. Completed or canceled requests return resources that are no longer needed. In production engines, output delivery can also overlap with the next step’s computation.
 
-Here, **not every ongoing request participates in the same batch at every step**. If the engine leaves some requests out to limit the current step’s token count, it can still retain their KV. When KV space is insufficient, the engine may instead need to delay new admissions or preempt an ongoing request and actually reclaim its KV storage. Removing a request from a batch and returning its storage are separate actions. We will examine preemption, reclamation, and resumption later; for now, remember that these are request-management decisions between model-execution steps.
+**Even an ongoing request can sit out the current batch under a token budget**, while retaining its KV cache. By contrast, when KV space runs short, the engine must delay admitting new requests or preempt an ongoing request and actually reclaim its KV storage. Removing a request from a batch and returning its storage are separate actions.
 
 ## Response time and throughput
 
-Suppose request A needs a short answer, B is writing a long document, and C arrives while both are in progress. The engine must decide how to use the room left when A finishes first, how much more context B will retain, and when to start C. The actual output length may remain unknown until a request ends, so a single initial decision cannot easily determine the entire execution.
+Suppose request A needs a short answer, B is writing a long document, and C arrives while both are in progress. The engine must decide how to use the room left when A finishes first, how much more context B will retain, and when to start C. Because actual output lengths are not fixed until completion, a single initial decision cannot fix the entire execution.
 
-There is more than one goal. For conversational services, both a quick first response and steady subsequent output matter. When processing many documents in advance, completing the total workload within a time and cost budget may matter more. Running more requests together can improve server throughput without reducing each user’s waiting time by the same proportion. This is why we consider response-time constraints alongside throughput.
+Optimization goals are not singular either. In conversational services, a fast first response and steady subsequent output matter; in offline batch processing, throughput—finishing the total workload within a given time and cost budget—takes priority. Increasing concurrent requests raises server throughput, but it can also lengthen each user’s wait time, so response-time constraints and throughput must be managed together.
 
-Training also aims to make progress with the same resources while maintaining training quality. We will not reduce this distinction to “training is always compute-bound and inference is always memory-bound.” Even within generation, processing the input context has a different computational shape from extending the output one token at a time. [Prefill and Decode](/en/posts/prefill-and-decode/) examines that distinction.
+Even within inference, processing the input context all at once and generating new tokens one at a time have different computational characteristics and bottlenecks; [Prefill and Decode](/en/posts/prefill-and-decode/) examines this distinction. Moreover, real LLM pipelines often combine inference and training. Whereas pretraining and supervised fine-tuning (SFT) train on prepared data, RL-based post-training alternates between inference stages where the model generates its own responses and training stages that update weights from those results.
 
-Although SFT is generally included in post-training, our series follows a teaching sequence that places pretraining and SFT in the training stage, followed by RL-based post-training. RL-based processes connect the two execution patterns, for example by using generated results for training.
-
-Having examined how the inference engine handles requests, we will next look more closely at how a single request generates tokens. In [Inference and the KV Cache](/en/posts/inference-kv-cache/), we will follow what is newly computed and which earlier computations are reused when calculating the next token.
+Stepping down from request-level execution flow, [Inference and the KV Cache](/en/posts/inference-kv-cache/) examines which computations repeat and what gets reused when a single request generates tokens.

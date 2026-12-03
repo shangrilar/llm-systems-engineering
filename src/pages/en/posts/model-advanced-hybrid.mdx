@@ -6,92 +6,61 @@ description: "Explore why models combine fixed-size state with position-indexed 
 date: 2026-09-28
 ---
 
-import Annot from '../../../components/Annot.astro';
-import AnnotPart from '../../../components/AnnotPart.astro';
+State-based layers from [Linear Attention](/en/posts/model-advanced-linear-attention/) through [Mamba](/en/posts/model-advanced-mamba-selective/) handle long contexts in O(1) memory with a fixed-size state. Standard KV attention, by contrast, incurs O(T) memory by retaining per-position representations, but lets the current Query directly and precisely retrieve any past position.
 
-The models covered from [Linear Attention](/en/posts/model-advanced-linear-attention/) through [Mamba](/en/posts/model-advanced-mamba-selective/) preserve the influence of past inputs in a state. Each new token updates that state, then reads the values needed for its current output. Once the model’s state size is fixed, generating more tokens does not continually increase this storage.
-
-Should we therefore replace every Attention layer with a state-based layer? That is a natural choice if reducing storage is the only objective. But it also changes how the model uses past information. Reading what has been written into a state differs from retaining KV at past positions and referring to it again with the current Query.
-
-This article examines <strong>hybrid models that place these two computations in different layers</strong>. We will first consider why to combine them and the potential quality benefits, then examine the remaining memory and execution costs. Finally, we will follow one token through a state-based layer and an Attention layer.
+**Hybrid models** combine the strengths of both by **placing state-based layers and KV attention layers at different depths within the same model**. This chapter compares the two memory forms, examines how mixing them affects prediction quality and KV cache scaling, categorizes real-world hybrid designs, and traces a single token passing through both layer types in sequence.
 
 ## Memory in a state and memory indexed by position
 
-First, compare what each approach stores. Both sides of Figure 1 receive the same four positions p₀, p₁, p₂, and p₃. Each position block represents one vector entering that layer. A small cell inside the state represents a state component, not a vector.
+Figure 1 compares the memory layouts maintained by both layer types across the same four positions p₀–p₃.
 
 <a href="/images/model-advanced-hybrid/en/00-two-memory-forms.png?v=3814695fd777" id="figure-1"><picture><source width="720" height="2702" media="(max-width: 600px)" srcSet="/images/model-advanced-hybrid/en/00-two-memory-forms-mobile.png?v=1309b974a3fb" /><img width="2400" height="2260" src="/images/model-advanced-hybrid/en/00-two-memory-forms.png?v=3814695fd777" alt="From p0 through p3, a 2×2 state changes contents without changing size. KV attention retains a separate row of K and V vectors for every token." loading="lazy" /></picture></a>
 
-The left side updates a state of the same size whenever an input arrives. The figure shows several states to display its change over time; generation does not retain all these snapshots. After processing p₃, the final state is passed on to the next token.
+On the left, each incoming input overwrites a single fixed-size state in place, passing only the latest state to the next token (the figure lays out successive snapshots side by side to show its evolution). On the right, each position's Key and Value are appended as a separate row so future Queries can score and retrieve each position independently.
 
-The right side retains the Key and Value produced at each position. After p₃, it stores four positions’ KV. The next position’s Query can score these positions separately and read their Values with the resulting weights. KV here is not the original text tokens themselves, but representations computed in that layer.
-
-In a state-based layer, multiple records affect the same components, and updates can change earlier records. KV Attention retains representations by position, allowing the current Query to compare those positions again.
+In a state-based layer, multiple records superimpose in the same components and earlier records shift during updates. KV attention preserves per-position representations, excelling at exact long-range retrieval.
 
 ## Placing the two computations in different layers
 
-State-based computation repeatedly updates context. GDN and KDA incorporate the difference between the existing state’s readout and the new Value, while Mamba adjusts retention, writing, and reading coefficients based on the input. These updates are a way of processing information as well as saving storage.
-
-KV Attention provides a path that directly compares representations at past positions using the current Query. A hybrid model can preserve this path in some layers and update state in others. Figure 2 is an educational example that keeps the total at six layers and compares their arrangement.
+State-based layers (delta corrections in GDN/KDA, selective updates in Mamba) shrink memory while performing sequential context compression. A hybrid model keeps KV attention in selected layers to preserve direct retrieval and assigns state updates to the remaining layers. Figure 2 compares layer arrangements across a six-layer budget.
 
 <a href="/images/model-advanced-hybrid/en/01-layerwise-memory.png?v=d649d9c93afe" id="figure-2"><picture><source width="720" height="3602" media="(max-width: 600px)" srcSet="/images/model-advanced-hybrid/en/01-layerwise-memory-mobile.png?v=7694cc4051ad" /><img width="2400" height="2122" src="/images/model-advanced-hybrid/en/01-layerwise-memory.png?v=d649d9c93afe" alt="Six attention layers each have KV; six recurrent layers each have state. The hybrid has four states and two KV stores. Current-token representations flow upward in each model." loading="lazy" /></picture></a>
 
 The middle configuration uses state in every layer. The hybrid on the right processes R₁ → R₂ → A₃ → R₄ → R₅ → A₆. R denotes a state-based layer, A a KV Attention layer, and each subscript is a layer number. Each R layer has its own state, and A₃ and A₆ each store their own KV.
 
-<strong>The same token’s representation passes through every layer in sequence.</strong> A state-based layer’s output becomes the next Attention layer’s input; the result of consulting past positions in Attention then passes to later state-based layers. The two computations are connected through depth.
+**The same token's representation passes through every layer in sequence.** A state-based layer's output feeds the next attention layer, and the attention layer's direct retrieval from past positions passes onward to subsequent state-based layers, coupling both computations across depth.
 
 ## Can combining them also improve quality?
 
-Combining the two approaches is not only about accepting a quality loss to save memory. Some experiments find that a hybrid model outperforms either individual type under the same training conditions.
-
-Figure 3 shows a comparison from the Mamba-2 paper. Models with approximately 350M parameters were trained on 7B Pile tokens and compared using the same GPT-2 tokenizer and training and validation conditions. Perplexity evaluates next-token prediction; lower is better in this comparison.
+Hybrid layouts do more than save memory—they can **improve prediction quality itself**. Figure 3 shows the Mamba-2 paper's comparison of ≈350M-parameter models trained under identical conditions on 7B Pile tokens, evaluated by perplexity (lower is better).
 
 <a href="/images/model-advanced-hybrid/en/02-quality-comparison.png?v=f48736bf6caa" id="figure-3"><picture><source width="720" height="1276" media="(max-width: 600px)" srcSet="/images/model-advanced-hybrid/en/02-quality-comparison-mobile.png?v=a1d4d9bf92cf" /><img width="2400" height="1794" src="/images/model-advanced-hybrid/en/02-quality-comparison.png?v=f48736bf6caa" alt="Perplexity is 8.68 for Transformer++, 8.60 for Mamba-2, and 8.26 for the hybrid with six attention layers. Lower is better." loading="lazy" /></picture></a>
 
 Transformer++ scores 8.68 and Mamba-2 scores 8.60, while a hybrid with Attention in 6 of Mamba-2’s 48 layers scores 8.26. In this experiment, the hybrid achieves lower perplexity than either the Attention-only or state-only configuration. [Mamba-2 paper §9.2.3, Table 2](https://arxiv.org/html/2405.21060v1#S9.SS2.SSS3)
 
-This result shows that <strong>combining the two computations can improve prediction quality</strong>. The appropriate layer ratio depends on model scale and training conditions.
+This result demonstrates that **combining both computations can outperform either standalone architecture**. The optimal layer ratio depends on model scale and training conditions.
 
 ## Reduced storage and remaining costs
 
-In a hybrid model, the cache in KV layers still grows with context length. Figure 4 returns to the six-layer example and compares storage after four and eight tokens. This storage calculation is separate from the experimental model in Figure 3.
-
-Assume each state-based layer stores a 2×2 state, or four components. Each Attention layer stores two Key components and two Value components per token. Every cell represents one component of equal size, not a head or a whole token.
+Even in a hybrid model, the cache of KV attention layers grows linearly with context length. Figure 4 returns to the six-layer example to compare state and KV storage at four and eight tokens, where each state-based layer holds a 2×2 state (4 components) and each attention layer stores 2 Key + 2 Value components per token.
 
 <a href="/images/model-advanced-hybrid/en/03-fixed-state-growing-kv.png?v=7601fc08fe2b" id="figure-4"><picture><source width="720" height="2570" media="(max-width: 600px)" srcSet="/images/model-advanced-hybrid/en/03-fixed-state-growing-kv-mobile.png?v=4e3739f39df3" /><img width="2400" height="2354" src="/images/model-advanced-hybrid/en/03-fixed-state-growing-kv.png?v=7601fc08fe2b" alt="Compare six attention layers with four recurrent and two attention layers at T4 and T8. Fixed 2×2 states stay the same while KV rows grow from four to eight." loading="lazy" /></picture></a>
 
 If all layers use Attention, each layer needs four times the token count in components. Across six layers, the total is 24T for T tokens: 96 at T=4 and 192 at T=8.
 
-In the hybrid, the four state layers remain at 16 components in total. The two Attention layers store 8T components. Total storage is therefore 16+8T: 48 at T=4 and 80 at T=8. <strong>Fewer KV layers reduce the rate of growth, but total storage is not fixed.</strong>
+In the hybrid, the four state layers stay fixed at 16 components total, while the two attention layers store 8T components. Total storage is 16+8T (48 at T=4, 80 at T=8): **the KV cache growth slope drops in proportion to the fraction of attention layers, yet total storage still grows linearly with T.**
 
-This calculation compares only state and KV storage, excluding weights, intermediate activations, and other memory use. Fixed-size states also require storage, so the benefit may be smaller at short context lengths.
+In production models, this ratio directly governs memory bandwidth and batch capacity. Our reference model **Qwen3.5-9B**, for example, arranges its 32 layers in a 3:1 pattern of **24 Gated DeltaNet + 8 Full Attention** (GQA 16:4), cutting KV cache growth and decode HBM traffic (4.8 TB/s on an **NVIDIA H200 SXM**) to roughly one quarter of an all-attention model even at 256K context.
 
-Quality and execution bring further considerations. Reducing Attention layers also reduces the number of stages that directly refer to position-indexed KV. Training and evaluation must establish whether the remaining stages preserve the needed quality.
-
-The runtime must also manage two forms of memory. KV appends a row for each new position, whereas state updates existing contents. For example, after processing a candidate continuation, returning to an earlier position can discard appended KV rows. Recovering an overwritten state requires a saved earlier value or a way to recompute it. This is an execution difference to consider separately from layer ratios. How much reduced KV access improves actual speed also depends on state-update kernels, context length, and batch size.
+Serving runtimes also face the constraint of managing two distinct memory types. Because a KV cache is append-only, prefix caching or speculative-decoding rollbacks simply truncate trailing rows; state-based layers overwrite state in place, so rolling back to an earlier position requires saving state checkpoints or recomputing from an earlier point.
 
 ## Different hybrids combine different things
 
-The name Hybrid Attention does not always refer to the state-and-KV combination discussed so far. It can also describe arrangements of SWA or compressed Attention across layers. Figure 5 distinguishes them by what is being combined.
+In production models, the label “Hybrid Attention” spans three distinct categories depending on what is combined. Figure 5 classifies representative models by their combination type.
 
-<Annot fig="model-advanced-hybrid/04-two-kinds-of-hybrid" n={5} layout="stack">
-<AnnotPart fig="model-advanced-hybrid/04-two-kinds-of-hybrid" panels="1">
+<a href="/images/model-advanced-hybrid/en/04-two-kinds-of-hybrid.png?v=aaf4e547d2fd" id="figure-5"><picture><source width="720" height="2860" media="(max-width: 600px)" srcSet="/images/model-advanced-hybrid/en/04-two-kinds-of-hybrid-mobile.png?v=be9776c3b6ac" /><img width="2400" height="3664" src="/images/model-advanced-hybrid/en/04-two-kinds-of-hybrid.png?v=aaf4e547d2fd" alt="Three categories: Kimi K3,Qwen3.8 and GLM5.3Flash combine state and KV; MiMoV2.6 combines SWA and global attention; DeepSeekV4 combines CSA and HCA." loading="lazy" /></picture></a>
 
-**A. State + KV.** Mixes recurrent layers with a fixed-size state and KV attention layers. The two live in different layers and do not share one cache. The KV side need not be plain full attention. Model names refer only to the named variants (GLM-5.3-Flash is a different model from GLM-5.3).
-
-</AnnotPart>
-<AnnotPart fig="model-advanced-hybrid/04-two-kinds-of-hybrid" panels="2">
-
-**B. Read range.** Mixes SWA layers with global layers. SWA still stores KV for recent positions.
-
-</AnnotPart>
-<AnnotPart fig="model-advanced-hybrid/04-two-kinds-of-hybrid" panels="3">
-
-**C. Compression and selection.** CSA and HCA use KV compressed along the token axis, not a fixed-size recurrent state. Only the compressed path is drawn; uncompressed KV for recent positions is also kept.
-
-</AnnotPart>
-</Annot>
-
-The first type, central to this article, combines state-based layers with KV Attention layers. [Kimi K3](https://huggingface.co/moonshotai/Kimi-K3) uses KDA and MLA; [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) uses GDN and full-context Attention. The KV side need not be conventional Full Attention. [GLM-5.3-Flash](https://huggingface.co/zai-org/GLM-5.3-Flash/blob/main/config.json) combines KDA and Sparse Attention, while [Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next) combines GDN and QSA.
+The first type combines state-based layers with KV attention layers: [Kimi K3](https://huggingface.co/moonshotai/Kimi-K3) pairs KDA with MLA, and [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) pairs GDN with full-context attention. The KV layers can also use sparse attention rather than full attention, as in [GLM-5.3-Flash](https://huggingface.co/zai-org/GLM-5.3-Flash/blob/main/config.json) (KDA + Sparse Attention) and [Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next) (GDN + QSA).
 
 The second type combines KV read ranges. Models such as [MiMo-V2.6-Pro-RL](https://huggingface.co/XiaomiMiMo/MiMo-V2.6-Pro-RL) place recent-window SWA alongside full-context Attention. SWA stores and reads position-indexed KV within a recent window.
 
@@ -109,8 +78,20 @@ It then applies retention to the existing state S₃ and reads the retained stat
 
 The updated state is S₄. As in the earlier articles, the state subscript counts processed tokens, so S₃ precedes processing p₃ and S₄ follows it. The current q₃ reads this new state to produce an output for the current position. The representation passes through the remaining block operations, such as output projection, residual connections, and FFN, and becomes the next layer’s input.
 
-Layer 3 <strong>uses its own weights to compute a new Query, Key, and Value</strong> from the received representation. Both panels use the symbols q₃, k₃, and v₃, but these are different vectors because they belong to different layers. Subscript 3 denotes the current token position; the panel title identifies the layer.
+Layer 3 **uses its own weights to compute a new Query, Key, and Value** from the received representation (both panels use the symbols q₃, k₃, and v₃, but they are distinct vectors belonging to different layers).
 
-Layer 3’s cache holds KV for p₀ through p₂. It appends its own k₃ and v₃, then uses q₃ to read KV from p₀ through p₃. The resulting output becomes the next layer’s input representation. Layer 2’s state is neither converted into KV nor copied into layer 3’s cache.
+Layer 3 appends k₃ and v₃ to its own KV cache (p₀–p₂), reads p₀–p₃ with q₃, and passes the output to the next layer. Layer 2's state is never converted into KV or copied into layer 3's cache; the two layers connect solely through the residual stream (hidden representation).
 
-When p₄ arrives, layer 2 continues by updating its own S₄, while layer 3 keeps its own four positions’ KV and appends a new row. <strong>The current token’s representation flows to the next layer; each layer’s memory carries forward to the next token in that same layer.</strong>
+When p₄ arrives, layer 2 continues by updating its own S₄, while layer 3 appends a new row to its four-position KV cache. **The current token's representation flows across depth to the next layer, while each layer's memory carries forward across time to the next token in that same layer.**
+
+## Comparing sequence state models
+
+| Architecture | State / Memory Footprint | Training & Prefill Parallelism | Exact Recall | Prefix Caching & Rollback |
+|---|---|---|---|---|
+| Full Attention | Linear in context length `O(T)` (per-position KV rows) | Fully parallel via matrix multiplication (`O(T²)` compute) | Highest (direct lookup of any past position) | Append-only layout makes prefix sharing and trailing-row truncation (rollback) straightforward |
+| Linear Attention | Fixed size `O(1)` (Key×Value state matrix) | Matrix-multiply and chunkwise parallelizable (`O(T)` compute) | Low (additive accumulation causes interference and saturation) | In-place state overwrite → requires checkpoints or recomputation for rollback |
+| DeltaNet · GDN · KDA | Fixed size `O(1)` (decay & delta-corrected state matrix) | Chunkwise parallel kernels utilize Tensor Cores | Medium-high (selective forgetting and error correction greatly improve over plain accumulation) | In-place state overwrite → requires checkpoint management for rollback and branching |
+| SSM · Mamba | Fixed size `O(1)` (input-dependent selective state) | Parallel scan and SSD (matrix multiplication) for parallel training and prefill | Medium-high (gated selective retention/forgetting; limited on ultra-long exact lookup) | In-place state overwrite → requires checkpoint management for rollback and branching |
+| Hybrid (e.g., Qwen3.5-9B) | Fixed state + `O(T)` KV in selected layers (3:1 ratio cuts KV slope to 1/4) | State layers (chunkwise) and attention layers each run in parallel | High (periodic Full Attention layers restore exact long-range retrieval) | Runtime must dual-manage append-only KV layers and checkpointed state layers |
+
+So far, KV reduction and sharing, sparse and compressed attention, and linear-state and hybrid architectures have all addressed how past token information is stored and read along the **sequence (horizontal) axis**. Yet another axis governing model expressivity and training stability is the **depth (vertical) axis**, along which a single token's representation flows from layer to layer. Starting with [HC and mHC](/en/posts/model-advanced-hc-mhc/) in the next unit, we examine architectures that widen, constrain, and selectively read this depthwise residual path.

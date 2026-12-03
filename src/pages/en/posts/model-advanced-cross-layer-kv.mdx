@@ -6,14 +6,9 @@ description: "Compare KV storage across six layers, follow a new token as its Ke
 date: 2026-09-29
 ---
 
-import Annot from '../../../components/Annot.astro';
-import AnnotPart from '../../../components/AnnotPart.astro';
+[MQA and GQA](/en/posts/model-advanced-mqa-gqa/) share KV across multiple Query heads within a layer, and [MLA](/en/posts/model-advanced-mla-computation/) compresses a layer's Keys and Values into a low-dimensional latent vector to cut per-token KV storage. Yet intra-layer reductions alone still leave every layer generating and storing its own separate KV.
 
-[MQA and GQA](/en/posts/model-advanced-mqa-gqa/) let multiple Query heads within a layer read the same Keys and Values. This reduces the KV stored per token, but each layer still produces its own KV.
-
-Now we will extend sharing across layers. <strong>If the next layer also reads the Keys and Values produced by an earlier layer, the model no longer needs a separate KV bank for every layer.</strong> Cross-Layer Attention (CLA) incorporates this sharing into the model architecture. Each layer forms its own Query, while only some layers produce Keys and Values.
-
-We will first count how storage changes across six layers, then follow one new token through two layers. Next, we will examine the computations that remain and the trade-off in extending sharing from two layers to three.
+Cross-Layer Attention (CLA) extends sharing across layers. **If subsequent layers reuse the Keys and Values produced by an earlier layer, the number of layers that produce and store KV drops directly.** Each layer still computes its own Query independently, while only selected layers produce Keys and Values. This article examines how cross-layer sharing affects KV storage versus actual computation, and the trade-offs of widening the sharing range.
 
 ## Sharing KV previously stored per layer
 
@@ -21,18 +16,7 @@ Each layer’s attention compares the current Query with Keys at past and curren
 
 Figure 1 compares six layers after processing four tokens. Both architectures have one KV head, with two components in each Key and Value vector. On the right, adjacent layers form pairs. L₁ and L₂ read the KV produced by L₁; L₃ and L₄ read L₃’s KV; L₅ and L₆ read L₅’s KV.
 
-<Annot fig="model-advanced-cross-layer-kv/01-six-layers-three-banks" n={1} layout="cols">
-<AnnotPart fig="model-advanced-cross-layer-kv/01-six-layers-three-banks" panels="1">
-
-**A. One KV bank per layer.** All six layers produce and keep their own KV. There are six queries and six attention computations, and each bank holds K[4×2] + V[4×2] = 16 components, so 96 in total.
-
-</AnnotPart>
-<AnnotPart fig="model-advanced-cross-layer-kv/01-six-layers-three-banks" panels="2">
-
-**B. One KV bank per pair.** Only L₁, L₃, and L₅ produce KV, and the next layer reads those values. Each layer still computes attention separately with its own query; the blue paths are activations passed between layers. Storage drops to 48 components, but that ratio is this example’s KV storage, not total memory or speed.
-
-</AnnotPart>
-</Annot>
+<a href="/images/model-advanced-cross-layer-kv/en/01-six-layers-three-banks.png?v=ac21a64c3fcd" id="figure-1"><picture><source width="720" height="4334" media="(max-width: 600px)" srcSet="/images/model-advanced-cross-layer-kv/en/01-six-layers-three-banks-mobile.png?v=b69055ef352b" /><img width="2400" height="3518" src="/images/model-advanced-cross-layer-kv/en/01-six-layers-three-banks.png?v=ac21a64c3fcd" alt="Six separate KV banks hold 96 components; sharing across adjacent pairs uses 48. Both architectures retain six Queries and sequential layer computation." loading="lazy" /></picture></a>
 
 Each bank holds K[4×2] and V[4×2]. Eight Key components plus eight Value components give 16 components. Separate storage for all six layers requires 6 × 16 = 96 components, while sharing across pairs requires 3 × 16 = 48. With the same data type and tightly packed storage, this example halves the KV data size.
 
@@ -48,15 +32,7 @@ Consider only the first pair in Figure 1. KV for positions p0 through p3 is alre
 
 In Figure 2, the orange write happens first, then the two layers read the same KV in sequence. The T=4 and T=5 boxes on the right show one KV-L1 bank before and after an update, rather than two separate stores.
 
-<Annot fig="model-advanced-cross-layer-kv/02-producer-then-consumer" n={2} layout="side">
-<AnnotPart fig="model-advanced-cross-layer-kv/02-producer-then-consumer" panels="1" xr="0-0.5">
-
-**① L₁ writes, ② then reads.** When h₁ at p4 enters L₁, it produces q₁, k4, and v4. k4 and v4 are added as row p4 of KV-L1, and L₁’s q₁ reads p0 through p4. The two boxes on the right are the same bank before and after it grows from four rows to five.
-
-**③ L₂’s query, ④ reading the same KV.** L₂ can form its query only after h₂ exists. It writes no new KV and reads the same p0 through p4. p4 is the current position; the future position p5 does not exist yet. What is shared is the KV values produced, not the KV projection weights of different layers.
-
-</AnnotPart>
-</Annot>
+<a href="/images/model-advanced-cross-layer-kv/en/02-producer-then-consumer.png?v=f17d0001e82e" id="figure-2"><picture><source width="720" height="3218" media="(max-width: 600px)" srcSet="/images/model-advanced-cross-layer-kv/en/02-producer-then-consumer-mobile.png?v=5fb1acef23c6" /><img width="2400" height="4252" src="/images/model-advanced-cross-layer-kv/en/02-producer-then-consumer.png?v=f17d0001e82e" alt="L1 appends KV for p4, then both layers read it with their own Queries. Each attention output passes through output projection, residual, and FFN operations to form the next layer input." loading="lazy" /></picture></a>
 
 First, <math><msub><mi>k</mi><mn>4</mn></msub></math> and <math><msub><mi>v</mi><mn>4</mn></msub></math> are appended as row p4. KV-L1 now contains five rows, p0 through p4. Labels such as k0 and v0 name vectors at those positions, rather than their component values. Each Key and Value is two-dimensional, as in the previous section.
 
@@ -68,7 +44,7 @@ Both layers read through the current position p4.
 
 ## Reduced storage and remaining computation
 
-Sharing KV reduces storage, but does not combine the computations through which each layer reads information. In Figure 3, count the teal stores separately from the blue computation boxes.
+Sharing KV reduces storage, while each layer still runs its own attention computation to read information with its own Query. In Figure 3, count the teal stores separately from the blue computation boxes.
 
 <a href="/images/model-advanced-cross-layer-kv/en/03-what-is-shared.png?v=a60b502bfe23" id="figure-3"><picture><source width="720" height="2652" media="(max-width: 600px)" srcSet="/images/model-advanced-cross-layer-kv/en/03-what-is-shared-mobile.png?v=8f559eb63b3e" /><img width="2400" height="2220" src="/images/model-advanced-cross-layer-kv/en/03-what-is-shared.png?v=a60b502bfe23" alt="Sharing reduces two KV banks to one, while both layers retain Query, attention, and FFN computations." loading="lazy" /></picture></a>
 
@@ -86,8 +62,6 @@ In CLA2, L₁, L₃, and L₅ produce KV, storing 3 × 16 = 48 components. In CL
 
 Here, 2 and 3 count <strong>the layers that read the same KV</strong>. They are not sequence compression ratios that merge three tokens into one. Every bank still stores Keys and Values for four positions, p0 through p3.
 
-Changing the architecture has a cost. With per-layer KV, L₂ can form separate Keys and Values from its own, deeper input representation. A sharing L₂ gives up this choice and uses its own Query to read representations produced by L₁. Having different Queries does not guarantee that the two architectures produce the same output. As sharing expands, model quality must be considered alongside storage.
+Changing the architecture carries a trade-off. With per-layer KV, L₂ can form separate Keys and Values from its deeper input representation, whereas a sharing L₂ is limited to reading L₁'s KV with its own Query. Even with independent Queries, fixing the KV to an earlier layer reduces representational flexibility, so widening the sharing range requires balancing storage savings against model quality.
 
-Cross-layer sharing is <strong>a model design that requires training for this architecture</strong>.
-
-We can now distinguish which layers produce KV, which layers read it, and when a new token is appended. The next article examines YOCO, which separates these roles so that several later layers read KV produced by the earlier part of the model.
+Cross-layer sharing is **a model design trained specifically for this architecture**. The key is to separate which layers produce KV, which layers consume it, and the order in which a new token is appended. Next, [YOCO](/en/posts/model-advanced-yoco/) extends this division of roles so that the entire front half of the model produces a shared KV read by multiple layers in the back half.

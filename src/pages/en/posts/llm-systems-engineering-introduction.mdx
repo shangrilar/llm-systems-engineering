@@ -48,9 +48,9 @@ An execution system is software that performs the computation a model requires o
 
 Projects such as vLLM, SGLang, and TensorRT-LLM serve this role for inference; Megatron-LM and TorchTitan for training; and Miles, slime, NeMo RL, and verl for RL-based post-training. They cover different scopes. Some, such as RL frameworks, connect inference and training engines to coordinate the overall workflow.
 
-The important point is that **a good execution strategy is not determined by the model or hardware alone**.
+The key point is that **the efficiency of an execution strategy is determined at the intersection of all three conditions: model, hardware, and workload**.
 
-Whenever we examine a feature of execution software in this series, we will consider the conditions its design responds to. It is important to connect **what the model requires, what the hardware constrains, and what the workload aims to achieve**.
+Whenever we examine a feature of execution software in this series, we will analyze which conditions its design responds to. The core is to connect **what the model requires, what the hardware constrains, and what the workload aims to achieve**.
 
 ## The Learning Path Ahead
 
@@ -65,6 +65,4 @@ The series follows this sequence: **shared concepts → inference → training �
 
 SFT is generally considered part of post-training. To build an understanding of execution step by step, this series covers pretraining and SFT in the training section, then examines RL-based post-training, where generation and training are connected, in a separate section.
 
-Each article will start with a small example and explain the underlying principles and execution process. Even when an article focuses on one of the three perspectives—models, hardware, or workloads—we will also examine how the other two influence execution.
-
-Through this approach, we will build a foundation for understanding design decisions, forming hypotheses about bottlenecks, and testing them through measurement, even when encountering a new model or framework.
+Each chapter starts from a small example and builds up the underlying principles, equations, and execution structure step by step. Even when a chapter centers on one of the three perspectives—models, hardware, or workloads—it connects the constraints that the other two impose on execution. Through this approach, we establish a framework for analyzing design rationale, forming hypotheses about bottlenecks, and verifying them through measurement—even when encountering a new model or framework.

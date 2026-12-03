@@ -47,7 +47,7 @@ for (const locale of ['ko', 'en'] as const) {
       await page.keyboard.press('Space');
       await expect(player.locator('select')).toHaveValue(`${article}-03-step-1`);
       if (article === 'pp') {
-        await expect(page.locator('.prose h2')).toHaveCount(5);
+        await expect(page.locator('.prose h2')).toHaveCount(6);
         await expect(page.locator('#figure-1 select')).toHaveValue('pp-01-step-0');
       }
       if (article === 'ep') {

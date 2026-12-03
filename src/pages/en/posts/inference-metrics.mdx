@@ -6,9 +6,7 @@ description: "Measure one request's waits and overall server throughput, examine
 date: 2026-09-19
 ---
 
-Earlier articles examined how requests are batched and executed, how KV cache is managed, and how [some requests can be paused and resumed when space runs out](/en/posts/inference-preemption/). We now need criteria for judging how well that process works. One request finishing quickly does not mean that the server processed many requests, and completing many requests does not mean that every user waited briefly.
-
-This article first breaks down the waits experienced by one user, then considers how much work the server handles over a period of time. We will then examine output gaps and differences in request latency that averages can hide, before connecting them to goodput: work completed within latency targets. The figures use illustrative values to explain the principles, not measured performance results.
+When introducing techniques such as continuous batching, PagedAttention, and [preemption and recovery](/en/posts/inference-preemption/), no single number tells you whether an inference system actually improved. A fast individual request does not mean server throughput is high, and higher average throughput can still hide long pauses between tokens for some users. This article defines per-request latency, server-wide throughput, tail latency across distributions, and goodput—effective throughput that satisfies service targets.
 
 ## Latency within one request
 
@@ -20,9 +18,9 @@ Here we will use the times at which the client submits the request and receives 
   <a href="/images/inference-metrics/en/01-request-latency.png"><img src="/images/inference-metrics/en/01-request-latency.png" alt="The request is submitted at 0ms, tokens x0, x1, and x2 arrive at 100, 130, and 170ms, and the request ends at 180ms. TTFT is 100ms, ITLs are 30 and 40ms, TPOT is 35ms/token, and total request time is 180ms." /></a>
 </figure>
 
-<strong>TTFT (Time to First Token)</strong> is the time from submitting the request to receiving the first output token. In the figure, it is `100 − 0 = 100ms`. Since this measures the user's wait for the first answer, it can include queueing, input processing, and output delivery. The entire TTFT should therefore not be interpreted as prefill computation time.
+<strong>TTFT (Time to First Token)</strong> is the time from submitting a request to receiving its first output token. In the figure, it is `100 − 0 = 100ms`. Because this covers the user's entire wait for the first response, it sums queueing, input processing, prefill computation, and first-token delivery time.
 
-<strong>ITL (Inter-Token Latency)</strong> is the interval between consecutive output tokens. From x0 to x1, it is `130 − 100 = 30ms`; from x1 to x2, it is `170 − 130 = 40ms`. A request has multiple such values, each revealing how long the user waited during a particular part of generation.
+<strong>ITL (Inter-Token Latency)</strong> is the interval between consecutive output tokens. From `x0` to `x1`, it is `130 − 100 = 30ms`; from `x1` to `x2`, it is `170 − 130 = 40ms`. A single request yields multiple ITL values, directly showing where stalls occur during generation.
 
 <strong>TPOT (Time per Output Token)</strong> will be defined here as the per-request average of the output intervals after the first token. With 3 output tokens, there are 2 intervals, so the figure's TPOT is `(30 + 40) / 2 = 35ms/token`. More generally, for N output tokens:
 
@@ -64,7 +62,7 @@ A TPOT of 35ms/token does not mean that output always arrives every 35ms. In Fig
   <a href="/images/inference-metrics/en/03-average-and-gaps.png"><img src="/images/inference-metrics/en/03-average-and-gaps.png" alt="Two output streams span 70ms between their first and last tokens. The upper intervals are 35 and 35ms; the lower intervals are 5 and 65ms. Both have TPOT 35ms/token, but the lower stream has a 65ms gap without new output." /></a>
 </figure>
 
-In both cases, the intervals sum to 70ms and there are 2 of them, so TPOT is identical. In the lower case, however, the user receives x1 and then experiences a long period without further output. <strong>The same average generation rate does not establish that output arrived steadily.</strong>
+In both cases, the intervals sum to 70ms across 2 intervals, so TPOT is identical. In the lower case, however, the user experiences a 65ms stall after receiving `x1` with no new output. <strong>Even with the same average generation rate (TPOT), long output gaps can hide inside individual token intervals (ITL).</strong>
 
 Recall the preemption example: a paused request produced no new output while waiting to resume and rebuilding its KV. Averaging such a long interval together with shorter ones can make its impact look smaller. Examining actual ITLs alongside per-request TPOT reveals pauses that the average alone does not show.
 
@@ -80,9 +78,9 @@ Figure 4 sorts the TTFTs of 20 requests from shortest to longest. Each bar repre
 
 A <strong>percentile</strong> examines the position corresponding to a particular proportion of these sorted values. p50 examines the 50% point, and p95 the 95% point. For this example, we will use `rank = ceil(proportion × number of requests)`, substituting 0.50 for p50 and 0.95 for p95.
 
-With 20 requests, p50 is the 10th value, 190ms, and p95 is the 19th value, 600ms. In this example, 10 requests have TTFT at or below 190ms, and 19 have TTFT at or below 600ms. The remaining request waits 1000ms. A p95 of 600ms therefore does not mean that every request received its first token within 600ms.
+With 20 requests, p50 is the 10th value, 190ms, and p95 is the 19th value, 600ms. Ten requests have TTFT at or below 190ms, and 19 have TTFT at or below 600ms, yet the final request in the top 5% tail waits 1000ms.
 
-Some percentile methods interpolate between values. Even with the same samples, the result can vary with the tool's calculation rule, so comparisons should use the same rule. The 20 samples in the figure illustrate the principle; estimating an extreme tail such as p99 in practice requires enough samples.
+Because some percentile methods interpolate between values, comparisons across tools must use the same calculation rule. In production services, reliably estimating an extreme tail such as p99 requires a sufficiently large sample size.
 
 What goes into the distribution matters too. A distribution of per-request TTFTs, a distribution of per-request average TPOTs, and a distribution of all token intervals are different. In particular, pooling all ITLs gives more samples to requests with longer outputs. Do not compare the label “p99” alone: check which metric and which samples were sorted.
 
@@ -90,7 +88,7 @@ What goes into the distribution matters too. A distribution of per-request TTFTs
 
 We can now consider latency and throughput together. A server may complete many requests, yet still fall short of the user's expectations if the first answer arrives too late or generation is too slow. Setting the latency targets a service needs lets us count how many completed requests met them.
 
-Figure 5 sets two conditions for each request: TTFT at or below 1 second and TPOT at or below 50ms/token. These are illustrative targets, not criteria suited to every service. A request counts as passing only if it satisfies both conditions.
+Figure 5 sets two latency targets for each request: TTFT at or below 1 second and TPOT at or below 50ms/token. A request counts as passing only when it satisfies both conditions.
 
 <figure class="article-figure">
   <a href="/images/inference-metrics/en/05-goodput-targets.png"><img src="/images/inference-metrics/en/05-goodput-targets.png" alt="Of 10 requests completed successfully within 10 seconds, requests A through H meet both TTFT at or below 1 second and TPOT at or below 50ms/token. I exceeds the TTFT target and J the TPOT target. Total throughput is 1 request/s, goodput is 0.8 requests/s, and target attainment is 80%." /></a>
@@ -102,14 +100,25 @@ Here, <strong>request goodput is the number of successfully completed requests t
 
 Target attainment is a separate value. In this example, the fraction of completed requests that met the targets is `8 / 10 = 80%`. The denominator for attainment is a request count, whereas the denominator for goodput is time. Looking at total throughput, target attainment, and goodput together distinguishes how much work completed from how much met the targets.
 
-The pass conditions must also accompany the result. Here we used TTFT and per-request average TPOT. As we saw earlier, even a TPOT within the target can leave a single long output gap. Placing an upper bound on every token interval is a different condition from the one in this figure. The name “goodput” alone does not tell us which aspects of the user experience were satisfied.
+Whenever reporting goodput, always state which metrics—TTFT, average TPOT, or an upper bound on individual ITL—define the pass criteria. Even when average TPOT stays within target, long output gaps in individual ITLs can still remain.
+
+## Latency–Throughput curves and SLO-based capacity planning
+
+When designing a production serving cluster, engineers look not at a single operating point, but at **how latency and throughput evolve together as the request arrival rate (load) increases**. Plotting throughput (requests/s or output tokens/s) on the horizontal axis against latency (such as TTFT p95 or ITL p99) on the vertical axis produces a **Latency–Throughput curve**.
+
+At low load, small batches keep the GPU memory-bound so throughput is low, while empty queues hold latency near the model's minimum execution time. As the arrival rate increases, continuous batching improves weight reuse so throughput scales nearly linearly, and latency rises gently as per-step token counts and KV reads grow. Beyond the <strong>knee of the curve</strong> (saturation point), however, throughput plateaus while queueing delay and KV preemptions accumulate rapidly, causing TTFT and tail latency (p95, p99) to climb nearly vertically.
+
+<strong>SLO-based capacity planning</strong> is the process of locating the maximum goodput point on this curve. Drawing the service's latency ceilings (for example, `TTFT p95 ≤ 1s` and `ITL p99 ≤ 50ms`) as horizontal lines, the rightmost point that stays beneath them gives the **maximum goodput** a single GPU (or model replica) can sustain while meeting SLOs.
+
+- **Sizing required instances**: Divide target peak traffic by a single replica's maximum goodput, then add headroom to absorb sudden traffic bursts and avoid preemption thrashing to determine the required number of GPUs or nodes.
+- **Baseline for comparing optimizations**: When evaluating system changes—such as quantization (BF16 → FP8), parallelism (TP/DP), Chunked Prefill, or PD disaggregation—compare not throughput at a single load point, but how far the entire **Latency–Throughput Pareto frontier** shifts toward lower latency and higher throughput.
 
 ## Compare optimizations under the same conditions
 
 Comparing optimizations with these metrics also requires matching the requests and load. Short and long inputs have different prefill costs, while changing output length changes the number of decode iterations and how long KV is retained. Even for the same model, sparse requests and bursts of requests produce different waits.
 
-At a minimum, record input and output lengths, request arrival rate and concurrency limits, the model and hardware, and the measurement window. Arrival rate is the number of new requests per second; concurrency is the number of requests not yet finished. A test that maintains a fixed number of requests, sending another whenever one completes, can reduce its actual arrival rate as responses slow down. It cannot be treated as the same load as a test that continues sending requests at a fixed rate.
+At a minimum, record input and output lengths, request arrival rate and concurrency limits, the model and hardware, and the measurement window. Arrival rate is the number of new requests per second; concurrency is the number of unfinished requests. In a fixed-concurrency (**closed-loop**) test that maintains a constant number of in-flight requests by sending a new one whenever one finishes, actual arrival rate drops as responses slow down. Because this differs from a fixed-arrival-rate (**open-loop**) test that keeps sending requests at a set rate, the two load patterns must be distinguished and recorded.
 
 Record how rejected, failed, and canceled requests were handled as well as successfully completed ones. This distinguishes raising the target-attainment fraction by admitting fewer requests from increasing the actual throughput that meets targets under the same offered load.
 
-When examining later optimizations, we can now ask which waits were reduced, how overall throughput changed, whether long delays remain for some requests, and whether throughput within the specified targets increased. The later discussions of scheduling and admission control will build on these criteria to explain how resources are allocated to requests.
+We now have a complete set of criteria for evaluating inference optimizations: first-token latency (TTFT), token intervals (ITL and TPOT), tail latency (percentiles), and target-meeting throughput (goodput). The scheduling policies and admission control mechanisms ahead allocate resources based on these metrics.
