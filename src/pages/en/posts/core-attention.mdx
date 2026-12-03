@@ -6,7 +6,7 @@ description: "Follow Core Attention within each head through QKᵀ, scaling, a c
 date: 2026-09-09
 ---
 
-In the previous article, we saw how the same input becomes Q, K and V, and how each vector’s components are grouped into multiple heads. The result of Core Attention passed through the output projection before being added to the residual stream. This article examines the internal computation of **Core Attention** that we left out before: computing scores between tokens with Q and K, turning those scores into weights, and taking a weighted sum of V.
+After the Q, K, and V projections, each head must decide which past tokens in the sequence to draw information from and how much weight to give each one. **Core Attention** combines context across tokens in five steps: dot products (QKᵀ), scaling, causal masking, Softmax, and a weighted sum of Values. This chapter walks through the internal computation of a single head step by step.
 
 ## Core Attention Computes Independently in Each Head
 
@@ -16,7 +16,7 @@ We will use the same MHA configuration as in the previous article. With T = 3 to
 
 **Q, K and V with the same head number participate in the computation together.** Head 1 uses its own Q, K and V to produce O1, while Head 2 uses its own Q, K and V to produce O2. Each head computes results for all three tokens, but Q from one head is not multiplied by K from another. The computation follows the same steps, but the Q, K and V values differ, so the weights assigned to tokens and the results can differ as well.
 
-O1 and O2 each have shape T × dh, or 3 × 4. **Concatenating the results at the same token position (Concat)** produces H with shape T × d, or 3 × 8. Concatenation places the values from each head side by side without changing them; the output projection then combines components from multiple heads. **Figures 2–5 focus only on the computation inside Head 1.** Head 2 independently follows the same steps using its own Q, K and V. The numerical values below are illustrative, not values taken from an actual model.
+O1 and O2 each have shape T × dh, or 3 × 4. **Concatenating the results at the same token position (Concat)** produces H with shape T × d, or 3 × 8. Concatenation places the values from each head side by side without changing them; the output projection then combines components from multiple heads. **Figures 2–5 focus only on the computation inside Head 1.** Head 2 independently follows the same steps using its own Q, K and V.
 
 ## QKᵀ: Computing Scores Between Tokens
 
@@ -26,7 +26,7 @@ The first step is to **pair each token in Q with each token in K and compute a s
 
 Each score is a **dot product: multiply corresponding components of a Query vector and a Key vector, then add the products**. In Figure 2, token 3’s Query is `[−1, 1, 1, 2]` and token 1’s Key is `[1, −1, 2, 1]`. Their score is therefore `−1 × 1 + 1 × (−1) + 1 × 2 + 2 × 1 = 2`. This value goes in the third row and first column of S. **Rows correspond to Query tokens gathering information, and columns correspond to Key tokens being attended to.** The third row of S, `[2, 0, 6]`, compares token 3’s Query with the Keys of tokens 1, 2 and 3.
 
-Next, we divide every value in S by `√dh`. A dot product adds the products of dh components, so its magnitude tends to grow as the dimension increases. If the score differences become too large, the Softmax that follows can concentrate the weights heavily on one token. Scaling adjusts their magnitude according to the head dimension. Here, dh = 4, so we divide all scores by 2. The highlighted score 2 becomes 1, and the third row `[2, 0, 6]` becomes `[1, 0, 3]`.
+Next, we divide every value in S by `√dh`. If the components of Query and Key are independent random variables with mean 0 and variance 1, the dot product summing `dh` pairwise products has variance `dh` and a standard deviation that grows proportionally to `√dh`. Without dividing by `√dh` to bring the variance back near 1, larger `dh` produces overly wide score spreads that saturate Softmax outputs toward 0 and 1 and cause vanishing gradients during backpropagation. Here, dh = 4, so we divide all scores by 2. The highlighted score 2 becomes 1, and the third row `[2, 0, 6]` becomes `[1, 0, 3]`.
 
 ## Masking: Determining Which Tokens Can Be Attended To
 
@@ -58,4 +58,4 @@ In Figure 5, token 3’s output can be read as **token 1’s Value × 0.114 + to
 
 The other tokens follow the same process. Token 1 has weights `[1, 0, 0]`, so its own Value passes through as its output. Token 2 takes a weighted sum of the Values of tokens 1 and 2, while token 3 takes a weighted sum of all three. **Combining information from multiple tokens preserves the output vector’s dimension dh.** Each token produces four components in this example, so Head 1’s full output O has the same 3 × 4 shape as input V.
 
-Core Attention computes scores between tokens with Q and K, uses a mask to define which positions can be attended to, and gathers V according to the weights produced by Softmax. **Q and K determine which tokens to incorporate and how much, while V provides the information being combined.** Returning to the full flow in Figure 1, the results computed in each head are concatenated at matching token positions and passed to the output projection.
+Core Attention computes scores between tokens with Q and K, then gathers V using weights produced by scaling, causal masking, and Softmax. **Q and K determine which tokens to incorporate and how much, while V provides the information being combined.** From a systems perspective, the intermediate score matrix `S` and weight matrix `P` both have size `T × T`, so both compute and memory grow as `O(T²)` with sequence length `T`. Avoiding writing this `T × T` matrix to HBM by computing it tile by tile in on-chip SRAM is the starting point for FlashAttention, which we will cover later.

@@ -6,7 +6,7 @@ description: "Compare dense MLPs and MoE, then follow routing, dispatch, expert 
 date: 2026-09-10
 ---
 
-In an earlier article, we saw that an MLP transforms each token’s vector independently, applying the same MLP weights to every token. In this article, we will explore **MoE (Mixture of Experts), which places several MLPs in that position and selects which ones to use for each token**. We will follow how the MLPs are selected and how their outputs are combined.
+In a dense architecture, scaling up parameter count to increase model capacity forces every token to execute against all of the added weights, driving up both compute and latency together. **MoE** (Mixture of Experts) places multiple experts in the decoder block's MLP slot and activates only a subset per token, thereby **decoupling total parameter capacity from per-token compute**. This chapter traces the execution flow of MoE from Router selection and weighting through Dispatch, Expert computation, Combine, and the shared expert.
 
 ## Dense MLP and MoE
 
@@ -18,7 +18,7 @@ Figure 1 shows the same token input x₁ entering the two structures. On the lef
 
 Each selected expert’s output is multiplied by the weight assigned by the Router, and the corresponding components are added. In the figure, E1’s output is multiplied by approximately 0.27 and E3’s by approximately 0.73. Both outputs have d dimensions, so **their weighted sum y₁ also has d dimensions.** Replacing the MLP with MoE therefore preserves the decoder block’s d-dimensional flow, and the result can be added to the residual stream at the same token position.
 
-The key to MoE is that **the model’s total parameter count can be distinguished from the number of parameters involved in computing a single token**. We can add more experts while still selecting only two for each token. The parameters of unselected experts must also be stored, so **computing only some experts does not reduce the memory needed to store the parameters.** The model retains all its parameters while limiting the parameters involved in each token’s computation to a subset.
+The core idea of MoE is to **decouple a model's total parameter count from the active parameters used to compute a single token**. For example, our reference MoE model **Inkling 2 Mini** holds **26.4B** total parameters, yet selects only **Top-8 out of 128 experts** per layer, reducing physically active parameters per token to **3.4B**. Because unselected experts' weights must still reside in GPU memory, however, MoE trades lower per-token FLOPs for the memory capacity and memory bandwidth required to hold and stream the full parameter set.
 
 ## Router: Selecting Experts and Computing Weights
 
@@ -36,17 +36,11 @@ Now let us follow the processing of three tokens together. Each token is a vecto
 
 [![Input X is used to compute the Router’s selections and weights and is also sent to the selected experts through Dispatch. E1 processes tokens 1 and 3, E2 processes token 2, and E3 processes all three. Combine sums only expert outputs for the same token, producing three d-dimensional outputs in the original token order.](/images/moe/en/03-moe-flow.png)](/images/moe/en/03-moe-flow.png)
 
-The **Router** in Figure 3 chooses two experts and their weights for each token. Token 1 selects E1 and E3, token 2 selects E2 and E3, and token 3 selects E1 and E3. Even when two tokens select the same experts, as tokens 1 and 3 do, their weights can differ because their inputs differ. In this example, E1 receives a weight of approximately 0.27 for token 1 and 0.88 for token 3.
+Figure 3 shows the end-to-end flow for a batch of three tokens. Input `X` serves two roles simultaneously: the **Router** computes each token's Top-2 experts and weights from `X` (even when tokens 1 and 3 both pick E1 and E3, their different inputs give E1 weights of 0.27 and 0.88, respectively), while **Dispatch** copies and arranges the original token vectors in `X` into each selected expert's input batch. Unselected expert E4 skips computation altogether.
 
-Two arrows lead from input X to Router and Dispatch because **the same input serves two purposes**. The Router uses X to compute selections and weights. Dispatch receives those selections and sends the original token vectors in X to the corresponding experts. The experts receive token input vectors, rather than the scores produced by the Router.
+During **expert computation**, each expert independently applies its MLP weights to the tokens assigned to it. Finally, **Combine** returns each expert's output to its original token position and sums them using the Router weights, restoring the `3 × d` shape (e.g., `y₁ = 0.27 · E₁(x₁) + 0.73 · E₃(x₁)`).
 
-**Dispatch** groups the tokens that each expert will process. E1 receives x₁ and x₃, E2 receives x₂, and E3 receives x₁, x₂, and x₃. No token selects E4, so it receives no input in this example. Because each token selects two experts, the same input vector appears in two experts’ input groups. Colors identify the original tokens, not the experts.
-
-During **expert computation**, each expert applies its MLP to the tokens assigned to it. E₁(x₁) in the figure means the result of passing x₁ through E1. E1’s weights are applied identically to x₁ and x₃ in its group, but the values of the two tokens are not mixed. Just as when we stacked several tokens as rows to compute an MLP, each output is computed from the corresponding token’s input.
-
-Finally, **Combine** gathers each expert’s results by the original token. Token 1’s output y₁ is the sum of E₁(x₁) multiplied by approximately 0.27 and E₃(x₁) multiplied by approximately 0.73. The dashed line at the bottom of the figure shows that **the Router’s weights are used in this weighted sum**. Adding the components of two d-dimensional vectors produces another d-dimensional vector. Placing y₁, y₂, and y₃ in their original token order gives an output Y of shape 3 × d again.
-
-Although several tokens are grouped by expert, **this process does not combine information from different tokens**. The Router in this example computes selections and weights from each token’s input, and the experts transform each token independently. Combine also sums only results from the same token. Whereas Attention incorporates information from other tokens, here **what changes is which transformations are applied to a token**.
+Even though an expert processes multiple tokens together, each token's output depends strictly on its own input and the outputs of its selected experts. Unlike Attention, which combines information across tokens, MoE is a **per-token operation that dynamically selects which transformations to apply to each token**.
 
 ## Shared Expert: A Transformation Applied to Every Token
 
@@ -58,6 +52,6 @@ Shared expert S on the left receives x₁, x₂, and x₃. It **applies the same
 
 Both paths use the same input, and **their results are added elementwise for the same token** at the end. Token 1’s output y₁ is S(x₁) + R(x₁). Both results have d dimensions, so their sum also has d dimensions; tokens 2 and 3 follow the same process. In this example, each token goes through three experts in total: one shared expert and two selected routed experts. The shared expert is not part of the routed experts’ Top-2 selection.
 
-The purpose of a shared expert is **to provide a separate path for learning transformations commonly needed across inputs**. The [DeepSeekMoE paper](https://arxiv.org/html/2401.06066v1#S3.SS2) describes this design as assigning common knowledge to shared experts to reduce redundant learning of similar content among routed experts. This does not mean that each expert’s responsibilities are specified in advance. It is the design intent behind separating a path used by every token from paths used selectively.
+The purpose of a shared expert is **to provide a separate path for learning transformations commonly needed across inputs**. The [DeepSeekMoE paper](https://arxiv.org/html/2401.06066v1#S3.SS2) describes this design as assigning common knowledge to shared experts so that routed experts avoid redundantly learning similar features—structurally separating a common path from conditional paths to improve parameter utilization.
 
-MoE places several experts in the decoder block’s MLP position and selects a subset to compute for each token. It can also include a shared expert applied to every token. In either case, expert results are combined for the same token, preserving its original position and d-dimensional output. In the next article, we will reconnect the components we have explored and review the flow through the whole model.
+MoE places multiple experts in the decoder block's MLP slot, selects a subset per token, and optionally pairs them with a shared expert applied to every token. From a systems perspective, when experts are distributed across GPUs via <strong>Expert Parallelism</strong>, Dispatch and Combine trigger cross-GPU All-to-All communication, and load imbalance—where tokens cluster onto specific experts—becomes a primary bottleneck governing end-to-end latency. In the next chapter, we reconnect all the components we have decomposed to review the execution flow of the entire model.

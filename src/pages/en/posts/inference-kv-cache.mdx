@@ -6,13 +6,11 @@ description: "Follow repeated token generation to see why computation repeats, h
 date: 2026-09-19
 ---
 
-In [Same Model, Different Workloads: Inference and Training](/en/posts/inference-and-training/), we saw how inference generates the next token while keeping the model weights fixed. The selected token becomes input again, and the model predicts the token that follows it. If we compute the entire context from scratch each time, computation over the prefix we have already processed repeats as well.
-
-This article follows a single request generating one token at a time. We will first identify the repeated computation, then connect it to storing past K/V to reduce that work. Finally, we will distinguish **tokens selected as output from positions whose KV has been computed**.
+In autoregressive inference, each newly selected output token is appended to the existing context and fed as input to the next model execution. If the entire context were passed through the model from scratch every time a token is added, the prefix computation would repeat at every step. The core mechanism that eliminates this redundant work is the **KV cache**.
 
 ## Generating tokens one at a time
 
-Let the input tokens be `p0 p1 p2`. Here, `p` denotes the initial input, and `x` denotes output tokens selected during generation. These are illustrative symbols; one token does not necessarily correspond to one word.
+Let the initial input tokens be `p0 p1 p2`, where `p` denotes an initial prompt token and `x` denotes an output token selected during generation.
 
 Passing the input through the model computes a representation at each position. The [LM Head](/en/posts/embedding-to-lm-head/) uses this representation to produce logits, prediction scores for tokens in the vocabulary. To generate the next token, we use **the scores at the final input position**. Here, scores at `p2` select the first output, `x0`. We can choose the highest-scoring token or draw one from a probability distribution derived from the scores.
 
@@ -30,13 +28,13 @@ The simplest implementation feeds the entire current context into the model each
 
 Orange computation cells mark positions being processed for the first time, while purple computation cells mark positions that were already processed and are now being recomputed. The execution that selects `x1` computes the new input `x0` and also repeats the computation for `p0 p1 p2`. At each layer, it recreates K/V at past positions and runs attention and MLPs again.
 
-When selecting `x2`, it recomputes not only `p0 p1 p2` but also the previously processed `x0`. This does not change output tokens that have already been selected. The token history stays the same while computation results for those input positions are recreated.
+When selecting `x2`, it recomputes not only `p0 p1 p2` but also the previously processed `x0`. While the already-selected token history stays unchanged, the intermediate computation for those input positions repeats at every step.
 
 As generation continues, each position is computed more times. If results at past positions remain valid, we can retain the values needed by the next execution and reduce this repetition.
 
 ## Reusing past computation with the KV cache
 
-**The KV cache stores keys and values computed at earlier input positions for reuse in later executions.** This differs from storing token IDs themselves. Even the same token can have different K/V when its preceding context or position differs, so here we reuse K/V from positions already processed within the same request.
+The **KV cache** stores the Key and Value tensors computed at past input positions for reuse in subsequent executions. Because even the same token ID produces different K/V under a different preceding context or position, the KV cache stores the K/V tensors computed at each position of a specific request rather than the token IDs themselves.
 
 Causal attention explains why we can keep using past computation. A position attends only to itself and earlier positions. For example, `p1` attends to `p0 p1`, but not to `x0`, which is added later. In ordinary inference with the same inputs, positions, and weights, adding `x0` therefore does not change the computation result at the earlier position `p1`.
 
@@ -54,7 +52,9 @@ We do not need to retain Q at past positions. Computing attention for `x0` requi
 Current attention = Attention(new Q, [past K, new K], [past V, new V])
 ```
 
-The brackets mean that past and current K/V are accessed together. With a cache, the new input position passes through each layer's computation, while repeated computation at past positions can be skipped. **Attention at the new position still needs to read past K/V.** The context information has not disappeared: we use stored values instead of computing them again.
+The brackets indicate that past and current K/V are accessed together. With caching, only the new input position passes through each layer's computation, skipping repeated work at past positions. **Instead, attention at the new position must read past K/V from memory.** In other words, the KV cache trades memory capacity and read bandwidth for avoiding recomputation of past positions.
+
+The size of this storage depends heavily on the model's attention architecture. For example, our reference model **Qwen3.5-9B** uses a hybrid architecture with Gated DeltaNet in 24 of its 32 layers and **Full Attention in only 8 layers**, applying GQA with `h_kv = 4` and `d_h = 256` in those Full Attention layers. In BF16 (2 bytes), one token's K/V in a single Full Attention layer occupies `2 × 4 × 256 × 2 = 4 KiB`, totaling **32 KiB** per token across all 8 layers. Retaining a single 128K-token (131,072) context takes about **4 GiB**—one-quarter of the 16 GiB it would require if all 32 layers used Full Attention. On an **NVIDIA H200 SXM** (141 GB HBM3e), even after loading ~18 GB of BF16 weights, over 100 GB remains available for the KV cache; yet as concurrent requests and context lengths grow, this space directly sets the upper bound on concurrency.
 
 ## The boundary between token selection and KV computation
 
@@ -68,4 +68,4 @@ When `x1` becomes the next input, its KV is created and `x2` is selected. In the
 
 Distinguishing this boundary makes clear what the next execution needs to compute. It reuses past positions whose KV is already available and computes the just-selected, still-unprocessed token as new input. Repeating this process extends both the output and the KV cache.
 
-Initially, we processed the given input context together. Later, we processed one new input while reading past KV. In [Prefill and Decode](/en/posts/prefill-and-decode/), we will name these two executions and examine how the number of tokens computed together and the length of the attended context affect computation and memory reads.
+Processing the initial input context all at once and then feeding one new token at a time while reading past KV use the same model, yet their compute volumes and memory access patterns differ sharply. [Prefill and Decode](/en/posts/prefill-and-decode/) examines these two stages.

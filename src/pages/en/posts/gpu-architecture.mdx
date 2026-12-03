@@ -9,39 +9,39 @@ date: 2026-09-10
 import "../../../styles/gpu-architecture.css";
 
 
-In the previous article, we saw how a GPU distributes computation across many compute units, and why these units also need a supply of data to do their work. This time, we will look inside the GPU to understand **where it computes and where it stores data**. From there, we will explore which memory characteristics matter when running a model. We will use NVIDIA GPUs for this explanation.
+To handle massively parallel computation, how does a GPU organize and control its compute units, and where does it store vast weights and intermediate values so they can be supplied efficiently? Using NVIDIA GPUs as our reference, this article examines the **on-chip compute units (SMs, CUDA Cores, Tensor Cores) and memory hierarchy (HBM, L2, L1/shared memory, registers)**, then connects capacity, bandwidth, and access latency to the constraints of model execution.
 
 ## From the GPU to the Inside of an SM
 
-An NVIDIA GPU contains **multiple SMs (Streaming Multiprocessors).** Each SM schedules instructions and performs computation using its internal compute units. Let us take a closer look at the groups of compute units we drew in the previous article.
+An NVIDIA GPU consists of multiple **SMs (Streaming Multiprocessors)**. Each SM independently schedules instructions and executes arithmetic on its internal compute units.
 
 [![The GPU chip contains multiple SMs and an L2 cache, with HBM outside the chip. An enlarged SM shows instruction scheduling and execution control, CUDA Cores and Tensor Cores, registers, an L1 cache, and shared memory.](/images/gpu-architecture/en/01-gpu-and-sm.png)](/images/gpu-architecture/en/01-gpu-and-sm.png)
 
-On the left of Figure 1, multiple SMs and an L2 cache sit inside the GPU chip, while **HBM (High Bandwidth Memory) sits outside it.** HBM holds data such as model weights and inputs. Each SM fetches the data it needs for computation, and the L2 cache supports memory access across the SMs. [NVIDIA's description of the Blackwell Ultra architecture](https://developer.nvidia.com/blog/inside-nvidia-blackwell-ultra-the-chip-powering-the-ai-factory-era/) also shows the arrangement of SMs, L2 cache, and HBM. Some GPUs connect two compute dies to operate as a single GPU, but our diagram focuses on the basic components.
+On the left of Figure 1, the GPU die houses multiple SMs and a shared L2 cache, while **HBM (High Bandwidth Memory)** sits off-die to hold model weights and inputs. [NVIDIA's Blackwell Ultra architecture overview](https://developer.nvidia.com/blog/inside-nvidia-blackwell-ultra-the-chip-powering-the-ai-factory-era/) reflects this same layout of SMs, L2 cache, and HBM.
 
-The right side shows an enlarged SM. Instruction scheduling and execution control sit at the top, with **CUDA Cores and Tensor Cores** below. CUDA Cores perform arithmetic on individual values, such as addition, multiplication, and multiply-accumulate operations. In the diagram's `a × b + c`, a, b, and c are each a single number. Tensor Cores specialize in multiplying and accumulating small matrix blocks. In the neighboring `A × B + C`, A, B, and C are matrices, and A × B is a matrix multiplication.
+On the right is an enlarged SM. Instruction scheduling and execution control sit at the top, with **CUDA Cores** and **Tensor Cores** below. CUDA Cores execute scalar addition, multiplication, and multiply-accumulate (`a × b + c`), whereas Tensor Cores specialize in multiplying and accumulating small matrix blocks (`A × B + C`) in a single operation.
 
-CUDA Cores can also compute matrix multiplications by executing the individual multiplications and additions that make them up. Tensor Cores process this regular computation in matrix blocks. **The distinction is therefore not whether the units compute in parallel, but what form of computation they are designed to perform.** Supported data types and matrix operation sizes vary by GPU generation.
+Although CUDA Cores can compute matrix multiplications by breaking them into scalar operations, Tensor Cores execute these regular block operations at far higher throughput. The distinction lies in **general-purpose scalar arithmetic versus specialized matrix-block arithmetic**, with supported data types and block dimensions varying by GPU generation.
 
-Alongside the compute units, an SM contains **spaces such as registers, L1 cache, and shared memory that keep data closer to the compute units**. The diagram shows the relationships between these components, not their actual counts or relative areas. Next, let us examine how each space holds the values needed for computation.
+Right next to the compute units inside each SM sit fast on-chip storage spaces: **registers, L1 cache, and shared memory**.
 
 ## Where Is Data Stored?
 
-We cannot keep every model weight and every value being computed right beside the compute units. A GPU combines memory for large amounts of data with smaller storage spaces located closer to computation. Figure 2 places two SMs side by side to distinguish the spaces accessed by multiple SMs from those inside each SM.
+Because all model weights and intermediate values cannot fit beside the compute units, a GPU combines large off-chip memory with small, fast on-chip storage in a hierarchy. Figure 2 separates spaces shared across SMs from spaces private to each SM.
 
 [![SM A and SM B each have registers, an L1 cache, and shared memory. Both SMs access a common L2 cache and HBM. L1 cache and shared memory share on-chip storage resources, but differ in how data is managed and used.](/images/gpu-architecture/en/02-memory-spaces.png)](/images/gpu-architecture/en/02-memory-spaces.png)
 
-At the bottom, **HBM is a large storage space for model weights, inputs, intermediate data, and more**. Accesses to data stored in HBM can benefit from the L2 cache. A cache retains some of the data that has been accessed so it can be used again when needed. If the required data remains in L2, it can reduce the need to fetch that data from HBM again. Multiple SMs share the L2 cache, while each SM has its own L1 cache.
+At the bottom, **HBM** is the main memory holding model weights, inputs, and intermediate activations. When SMs access HBM, the **L2 cache** shared across SMs and the **L1 cache** inside each SM retain frequently accessed data to reduce repeated HBM traffic.
 
-**Shared memory is a storage space where developers can directly control data placement and reuse**. For example, if several computations repeatedly use the same input values, a developer can write code that brings those values into shared memory and uses them together. Caches also help reuse data, but in ordinary cache operation, the hardware retains and replaces the data. With shared memory, developers can explicitly decide which data to bring in and when to reuse it.
+**Shared memory** is on-chip storage whose loading and reuse are managed explicitly by the developer. Whereas caches are populated and evicted automatically by hardware, shared memory lets kernels explicitly stage inputs that multiple threads will read repeatedly.
 
-We drew L1 cache and shared memory inside one border to represent the NVIDIA GPU design in which **the two functions share storage resources on the GPU chip**. Their physical resources are connected, but their roles in a program are different. [NVIDIA's CUDA guide](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/compute-capabilities.html#features-and-technical-specifications) lists the unified storage sizes and the capacities available to shared memory across GPU generations.
+Figure 2 encloses L1 cache and shared memory in one border because, on NVIDIA GPUs, **both partition the same physical on-chip memory inside each SM**. They share the same hardware capacity while serving distinct roles—automatic hardware caching versus explicit developer-managed sharing. [NVIDIA's CUDA guide](https://docs.nvidia.com/cuda/cuda-programming-guide/05-appendices/compute-capabilities.html#features-and-technical-specifications) details the unified capacity and maximum shared memory allocation for each generation.
 
-At the top, **registers are small storage spaces for values and intermediate results used in individual computations**. Compute units perform arithmetic on values prepared in registers and place the results back in registers for subsequent computation. Registers hold the values needed for active computation, rather than all the data stored in HBM.
+At the top, **registers** form the fastest, smallest storage directly accessed by compute units. They hold operands and intermediate results for active threads, allowing subsequent instructions to consume outputs immediately.
 
-Data does not have to pass through all these spaces in order. In particular, shared memory is a space used by explicitly placing data there, so it is not a mandatory step for every computation. The lines in Figure 2 show **the locations of storage spaces and their access relationships**.
+The lines in Figure 2 show storage locations and access paths. Not every datum traverses every tier in order, and shared memory is used only by kernels that explicitly allocate it.
 
-How different are their actual sizes? The table below compares the spaces introduced above for **a Blackwell B200 configuration with 148 SMs**. The SM count comes from [NVIDIA's B200 platform specifications](https://developer.nvidia.com/blog/scaling-autonomous-ai-agents-and-workloads-with-nvidia-dgx-spark/), and memory capacities come from the [Blackwell guide](https://docs.nvidia.com/cuda/blackwell-tuning-guide/index.html). For spaces present in each SM, the GPU-wide totals are calculated by multiplying the per-SM capacity by 148.
+To see the scale differences concretely, the table below lists capacities for a **Blackwell B200 (148-SM configuration)**. The SM count comes from [NVIDIA's B200 platform specifications](https://developer.nvidia.com/blog/scaling-autonomous-ai-agents-and-workloads-with-nvidia-dgx-spark/), and memory capacities come from the [Blackwell tuning guide](https://docs.nvidia.com/cuda/blackwell-tuning-guide/index.html); GPU-wide totals for per-SM spaces multiply per-SM capacity by 148.
 
 <div class="gpu-memory-table">
 
@@ -56,40 +56,32 @@ How different are their actual sizes? The table below compares the spaces introd
 
 </div>
 
-A KiB is 1,024 bytes, and a MiB is 1,024 KiB. L2 and HBM retain the MB and GB notation used in NVIDIA's documentation. **L1 cache and shared memory are included in the unified space, so their capacities are not added separately.** Likewise, having 37 MiB of registers across the GPU does not mean one SM can use all that space. It is the sum of capacities distributed across the SMs.
+A KiB is 1,024 bytes and a MiB is 1,024 KiB; L2 and HBM follow NVIDIA's MB/GB notation. **Because L1 cache and shared memory partition the same unified space, their capacities are not summed separately.** Likewise, the 37 MiB GPU-wide register total is distributed across 148 SMs—each SM directly accesses only its own 256 KiB register file.
 
-What matters in these numbers is the difference in scale. Storage close to the compute units is measured in hundreds of KiB per SM, while HBM holds hundreds of GB per GPU. The newer B300 offers [288 GB of HBM3e per GPU](https://docs.nvidia.com/dgx/dgxb300-user-guide/introduction-to-dgxb300.html). This difference helps explain why a GPU keeps large model data in HBM and brings a portion of it closer to the compute units as needed.
+The essential takeaway is the gap in scale. On-chip storage close to the compute units is only hundreds of KiB per SM, whereas HBM holds hundreds of GB per GPU (141 GB on H200 SXM, 180 GB on B200, and [288 GB on B300](https://docs.nvidia.com/dgx/dgxb300-user-guide/introduction-to-dgxb300.html)). This disparity drives the fundamental pattern of GPU execution: keep large model weights in HBM, and pull only the active slice into on-chip storage for repeated reuse.
 
 ## What Happens When We Add Two Values?
 
-Let us connect this structure to a simple computation. Suppose memory holds `a = 2` and `b = 3`, and we want to add them and store `c = 5` in memory. To focus on the flow of values, Figure 3 leaves out the details of caches and the units that move data.
+Figure 3 illustrates the basic execution cycle of adding `a = 2` and `b = 3` from memory and storing `c = 5` back (omitting caches and transfer details).
 
 [![First, a=2 and b=3 are read from memory into registers. Second, a CUDA Core adds the two values. Third, the result c=5 is placed in a register. Finally, c=5 is stored in memory.](/images/gpu-architecture/en/03-read-compute-write.png)](/images/gpu-architecture/en/03-read-compute-write.png)
 
-In ①, the inputs are read from memory and prepared in registers. **Having inputs stored in GPU memory is different from having those values immediately available to the compute units.** The required values must arrive before the computation can execute.
+Two principles stand out from this cycle. First, **even when values sit in GPU memory, they must arrive in registers before a compute unit can operate on them.** Second, because arithmetic results land in registers first, immediately following operations can reuse them in place instead of writing back to HBM after every operation.
 
-In ②, a CUDA Core adds the two prepared values. Executing the addition instruction places the result, 5, in a register as shown in ③. Reading the inputs, computing with the fetched values, and keeping the result are distinct parts of the process.
+Matrix multiplication follows the same rhythm—reading inputs and weights, accumulating products, and writing outputs. Execution speed therefore depends heavily on structuring computation to minimize redundant input reads and intermediate writes.
 
-In ④, the result in the register is stored in memory. This example ends after storing the result, but if another computation follows, it may reuse the value in the register directly. **A result does not have to be stored in HBM after every arithmetic operation.**
+## Three Memory Properties That Govern Model Execution
 
-Matrix multiplication in a model also involves reading many inputs and weights, performing multiplications and additions, and keeping the results. The amount of input data fetched and intermediate data stored depends on how the computation is organized. To understand GPU execution, we need to look at both the compute units' arithmetic capability and **the process of fetching the required data and storing results**.
-
-## What to Look at in Memory When Running a Model
-
-To run a model on a GPU, the model and the data needed for execution must first fit in memory. Once they fit, the required values must be supplied at a rate that keeps up with the compute units. There is also the time spent waiting for a requested value to arrive. **Capacity, bandwidth, and access latency** in Figure 4 help us understand these respective issues.
+Running a model on a GPU requires that weights and data fit in memory, arrive fast enough to feed the compute units, and tolerate the wait time of individual requests. Figure 4 contrasts **capacity, bandwidth, and access latency**.
 
 [![Capacity is compared by the number of data cells a space can hold. Bandwidth is compared by the amount of data arriving in the same time. Access latency is compared using shorter and longer timelines from a request until the data becomes available.](/images/gpu-architecture/en/04-capacity-bandwidth-latency.png)](/images/gpu-architecture/en/04-capacity-bandwidth-latency.png)
 
-Even if we want to load a large model onto a GPU, insufficient memory can prevent us from storing all its weights. For example, 100 billion weights stored at 2 bytes each require about 200 GB just for the weights. Inputs and intermediate results need additional space. The first property to check here is **capacity: the amount of data that can be stored.** As in the first panel, a larger capacity holds more data, but fitting the data does not by itself make computation fast.
+**Capacity** is the total amount of data a memory tier can store. Storing 100 billion parameters at 2 bytes each (BF16/FP16) requires roughly 200 GB for weights alone, before accounting for inputs and intermediate activations. Capacity determines whether a model fits on a single GPU; once it fits, execution speed is governed by bandwidth and latency.
 
-Even when a model fits in memory, many compute units need a sufficient supply of inputs and weights to keep working. If data arrives too slowly relative to what the units can process, we cannot fully use their computing capability. The relevant property is **bandwidth: the amount of data that can be transferred per unit of time.** It is usually expressed in GB/s or TB/s. As in the second panel, higher bandwidth means more data arrives in the same time. Insufficient bandwidth relative to the required data movement can limit execution speed. How much of a product's specified peak bandwidth is actually used also depends on memory access patterns and execution conditions.
+**Bandwidth** is the volume of data transferred per unit time (GB/s or TB/s). If data arrives more slowly than compute units consume it, those units stall. How much of a GPU's advertised peak bandwidth is actually achieved depends on memory access patterns and execution conditions.
 
-Can we then divide the size of the data to fetch by bandwidth to find how long we must wait before computation can start? That calculation helps estimate the time needed to transfer a large amount of data, but it does not fully explain the waiting time for one request. The steps involved differ depending on whether the required value is in a cache or must be read from HBM. Preparing a read inside memory takes time, and a request may also have to wait for other requests to be processed. **The time until data arrives is not determined by data size and bandwidth alone.** [NVIDIA's memory research](https://research.nvidia.com/sites/default/files/pubs/2017-02_Architecting-an-Energy-Efficient/chatterjee.hpca2017.pdf) also considers request queues and accesses within DRAM together.
+**Memory access latency** is the time from issuing a read request until the data is ready for computation. Dividing transfer size by bandwidth alone does not capture single-request latency: cache hits or misses, internal DRAM preparation, and request-queue contention all contribute. [NVIDIA's memory research](https://research.nvidia.com/sites/default/files/pubs/2017-02_Architecting-an-Energy-Efficient/chatterjee.hpca2017.pdf) analyzes request queuing and internal DRAM latency together.
 
-**The time from requesting data until it can be used is called memory access latency.** The third panel shows how long an individual request waits. In our earlier addition example, if even one input has not arrived, the addition cannot execute. Even when the requested amount of data is small, waiting for that value can delay the computation.
+Overlapping many memory requests keeps aggregate transfer volume (bandwidth) high even though each individual request's latency remains unchanged. **Bandwidth measures aggregate supply rate, whereas access latency measures the waiting time of an individual request.**
 
-When multiple requests overlap, data can keep arriving even though each request has a waiting time. In this case, the total amount of data transferred over a period may be large, without each request's latency becoming correspondingly short. **Bandwidth describes the amount of data supplied through multiple requests, while access latency describes the waiting time of each request.** The two can influence each other, but they do not mean the same thing.
-
-When looking at GPU memory, we therefore need to distinguish whether it has enough capacity for the required data, whether it can keep delivering sufficient amounts of data, and how long each requested value takes to arrive. Even with many compute units, a computation that uses a value cannot proceed until that value arrives.
-
-In this article, we explored the compute units and storage spaces inside a GPU, along with the flow of reading data, computing, and storing results. In the next article, we will revisit element-wise operations, reductions, and matrix multiplication to examine **which computations can proceed together and where results must be brought together**.
+Analyzing GPU memory therefore requires separating capacity, bandwidth, and access latency. Next, we examine how element-wise operations, reductions, and matrix multiplications map onto this hardware in terms of parallelism and synchronization.

@@ -8,57 +8,51 @@ date: 2026-09-25
 
 import RLFigure from '../../../components/RLFigure.astro';
 
-The system map in Article 6 had arrows in two directions. Generated experience goes to the learner, and trained weights return to the generator. This article takes a closer look at the second arrow: **weight sync**.
+Once the training engine updates policy weights, those weights must be delivered back to the inference engine so subsequent rollouts run on the new policy. This is **weight sync**, the second arrow in the system map of [How an LLM RL System Fits Together](/en/posts/rl-system-architecture/).
 
-First, prepare the weights in the partitions and format expected by the inference GPUs. Next, choose a transfer path that fits the deployment and network. Finally, finish preparing the new weights for computation and handling existing requests and caches before resuming generation. Following these three stages—**prepare → transfer → resume**—shows why copying time alone cannot describe the cost of weight sync.
+The cost of weight sync is never just pure network copy time. It spans three stages: **prepare** (reconciling parallel partitions and formats between trainer and inference), **transfer** (sending weights over a path matched to the network topology), and **resume** (completing requantization, existing-request handling, and KV updates before opening traffic to the new policy).
 
 ## Adapting the same weights to different partitions
 
-Imagine one weight tensor as a 4×4 matrix. The numbers 1–16 in the figure are educational values for tracking the positions of pieces. Training GPU 0 holds the two left columns, and GPU 1 holds the two right columns. Inference GPU 0 needs the two top rows, and GPU 1 needs the two bottom rows.
+Represent a single weight tensor as a 4×4 matrix with elements 1–16 to track where each piece moves. Training GPU 0 holds the two left columns and GPU 1 holds the two right columns, while inference GPU 0 needs the two top rows and GPU 1 needs the two bottom rows.
 
 <RLFigure id="rl-15/01-reshard-and-buckets" alt="The training side partitions a 4×4 tensor containing 1 through 16 into left and right columns, while the inference side partitions it into top and bottom rows. Gather the required pieces, align names, layouts, and formats, then group them into buckets for transfer. Preparation and transfer can overlap under suitable conditions." />
 
-Consider the first row `[1, 2, 3, 4]` needed by inference GPU 0. `[1, 2]` is on training GPU 0, while `[3, 4]` is on training GPU 1. Copying the entire memory of either training GPU alone cannot assemble that first row. Pieces must be received from multiple locations and arranged in the order the inference side expects. This change in partitioning is called **resharding**.
+For the first row `[1, 2, 3, 4]` needed by inference GPU 0, `[1, 2]` sits on training GPU 0 while `[3, 4]` sits on training GPU 1. Copying either training GPU’s memory wholesale cannot form that row; pieces must be gathered from multiple GPUs and rearranged into the layout the inference engine expects. This repartitioning is called **resharding**.
 
-Real models have many tensors and use various forms of parallelism. Tensor parallelism (TP) divides computation on one tensor across multiple GPUs, while expert parallelism (EP) distributes MoE experts. ETP also partitions tensors within an expert. When training and inference use different parallel configurations, the transfer process must reconcile them.
+Production models often use different parallel layouts for training and inference—spanning tensor parallelism (TP), MoE expert parallelism (EP), and intra-expert tensor parallelism (ETP). Miles’s Megatron path gathers TP, ETP, and EP shards tensor by tensor and streams them sequentially, avoiding any need to fit the entire model on a single GPU at once. [Miles v0.1.0 weight-conversion code](https://github.com/radixark/miles/tree/v0.1.0/miles/backends/megatron_utils/update_weight)
 
-Miles's Megatron path includes gathering the TP and ETP shards of individual weights and, when necessary, gathering experts distributed through EP. **Gathering individual tensors** in this way is different from **gathering all weights onto one GPU at the same time**. Weight sync does not require being able to hold the entire model at once. [Miles v0.1.0 weight-conversion code](https://github.com/radixark/miles/tree/v0.1.0/miles/backends/megatron_utils/update_weight)
-
-Tensor names, the layout of arrays that store multiple weights together, data types, and quantization metadata must also match the inference engine's conventions. The quantized values and scales discussed in Article 8 are semantically linked. Transferring only the numeric array and applying the wrong corresponding scale or partition information does not transfer the same policy.
+Tensor names, fused-weight layouts, data types, and quantization metadata must also match the inference engine’s conventions. Because the quantized values and scales from [Using Quantization in RL](/en/posts/rl-quantized-training/) are paired data, the numeric arrays must be transferred together with their matching scales and partition metadata.
 
 ## Grouping transfers and overlapping preparation
 
-Starting a separate transfer for every small tensor can incur substantial repeated call overhead. A **bucket** is a transfer unit that groups multiple tensors or tensor pieces. The entire model does not have to form one bucket.
+Launching a separate transfer call for every small tensor accumulates communication overhead. A **bucket** groups multiple tensors or tensor shards into an appropriately sized transfer unit to amortize call overhead.
 
-At the bottom of Figure 1, bucket 2 is prepared while bucket 1 is being sent. Overlapping preparation and transfer in this way can reduce the time spent waiting for sequential steps. However, it may require multiple buffers or create contention for the same memory and communication resources. Not every implementation overlaps work as shown in the figure or achieves the same benefit.
+As shown at the bottom of Figure 1, pipelining bucket 2’s preparation while bucket 1 is in flight cuts sequential wait time. Realized gains depend on extra buffer memory and contention over shared memory and network bandwidth.
 
-Larger buckets can reduce the number of calls, but may delay the first transfer and require more temporary memory. Smaller buckets are easier to send earlier, but may increase repeated overhead. Bucket size therefore needs to be considered together with the model and partitioning configuration being measured.
+Larger buckets reduce call count at the cost of delaying the first transfer and using more temporary memory, whereas smaller buckets start earlier at the cost of higher per-call overhead. Bucket size is therefore tuned to match the model size and parallel layout.
 
-We must also distinguish transferring the model weights needed for inference from saving a checkpoint that can fully restore training. Information needed to resume training, such as optimizer state, is not necessarily part of ordinary inference weight sync.
+Inference weight sync transfers only the model weights needed for subsequent generation, distinct from checkpointing, which also persists optimizer states for resuming training.
 
 ## Broadcast, P2P, and disk-delta paths
 
-Miles v0.1 describes broadcast, P2P, and disk-delta as transfer methods for disaggregated deployments. The figure below shows the memory and storage through which values pass. A shorter line does not mean a faster path.
+Miles v0.1 provides broadcast, P2P, and disk-delta as transfer paths for disaggregated deployments. The figure below compares the memory and storage tiers weights traverse in each path.
 
 <RLFigure id="rl-15/02-weight-transfer-paths" alt="Broadcast distributes prepared tensors through an NCCL communication group and applies them to the target shards. Miles P2P passes weights from training GPUs through model conversion and pinned buffers on the sender CPU, then writes through RDMA to registered inference GPU addresses. Disk-delta sends byte changes relative to a previous checkpoint through shared storage, patches the checkpoint, and loads it onto GPUs." />
 
-**Broadcast** distributes prepared weights to the participants in a communication group. NCCL is a library for collective communication in which multiple GPUs exchange data. After reception, each inference rank—a participating process in the distributed execution—applies the weights to its own partition. The actual source and communication-group configuration depend on the parallel layout.
+**Broadcast** distributes prepared weights to participants in an NCCL communication group. Each receiving inference rank applies the weights to its own parallel shard, with source and group topology determined by the parallel layout.
 
-**P2P** is a path configured to deliver the required pieces directly to their destinations. However, “specifying the destination directly” and “moving data only from GPU to GPU” are different things.
+**P2P** delivers required shards directly to their target destinations. In Miles’s implementation, weights from training GPUs are applied to a model copy in sender CPU memory to convert them into the inference layout, staged through pinned host buffers, and written via RDMA directly into registered weight addresses on target inference GPUs. Thus, although RDMA writes directly into remote GPU memory, the preceding layout-conversion and staging stage **passes through sender CPU memory.** Total cost must therefore be evaluated across parallel transfer bandwidth, sender CPU conversion and staging time, and receiver post-processing. [Miles P2P documentation](https://github.com/radixark/miles/blob/v0.1.0/docs/advanced/p2p-weight-transfer.md), [sender code](https://github.com/radixark/miles/blob/v0.1.0/miles/backends/megatron_utils/update_weight/update_weight_from_distributed/p2p.py), [SGLang receiver code](https://github.com/sgl-project/sglang/blob/cb05a44f35a7c9e27e46d74112cc841ca674ef43/python/sglang/srt/model_loader/remote_instance_weight_loader_utils.py)
 
-This Miles implementation applies weights from the training GPUs to a model copy in the sender's CPU memory to convert them into the layout needed for inference, and uses pinned host buffers. Pinned memory is host memory fixed in place so its location remains stable during transfer. RDMA is a communication mechanism for directly reading from and writing to registered remote memory. The implementation then writes to the weight addresses of the target inference GPUs registered for RDMA. Therefore, **part of the path passes through the sender's CPU memory.** [Miles P2P documentation](https://github.com/radixark/miles/blob/v0.1.0/docs/advanced/p2p-weight-transfer.md), [sender code](https://github.com/radixark/miles/blob/v0.1.0/miles/backends/megatron_utils/update_weight/update_weight_from_distributed/p2p.py), [SGLang receiver code](https://github.com/sgl-project/sglang/blob/cb05a44f35a7c9e27e46d74112cc841ca674ef43/python/sglang/srt/model_loader/remote_instance_weight_loader_utils.py)
+**Disk-delta** encodes byte-level changes relative to a previous snapshot, transfers them over shared storage, patches a matching base checkpoint on the receiver, and reloads the result onto GPUs. Because it is a byte-level patch rather than a mathematical difference (`W_new − W_old`), the receiver’s base version must match exactly to reconstruct the new state. [Miles disk-delta code](https://github.com/radixark/miles/blob/v0.1.0/miles/backends/megatron_utils/update_weight/update_weight_from_distributed/delta.py)
 
-Using RDMA does not mean that CPU memory disappears from the entire path. The benefits and costs of this implementation must be assessed together with parallel transmission from the sources, layout conversion, preparation of transfer data in sender host memory, the network, and post-processing at the destination. Nor are we claiming that the receiver-code revision pinned here is the exact revision used in every performance experiment in the paper.
+Even small parameter updates can yield varying bit-level changes and compression ratios, alongside storage, read, patch, and reload costs. This path overlaps file reception and local checkpoint patching with active generation, pausing generation only right before reloading the GPU weights.
 
-**Disk-delta** transfers change data through shared storage. Here, a delta is not the same concept as mathematically subtracting the old weights from the new weights. The Miles path encodes byte changes relative to a previous snapshot, applies them to a matching base checkpoint on the receiver, and then loads the result onto GPUs. If the base versions do not match, the change data alone cannot produce the correct new state. [Miles disk-delta code](https://github.com/radixark/miles/blob/v0.1.0/miles/backends/megatron_utils/update_weight/update_weight_from_distributed/delta.py)
-
-Even when parameter values change only slightly, how much their byte representation changes and how well it compresses are separate questions. We cannot assume that deltas are always small, and storage, reading, patching, and reload costs remain. This implementation can overlap receiving files and patching the local checkpoint with generation, and pauses generation before reloading the actual GPU weights. Generation therefore does not necessarily remain paused throughout the entire transfer.
-
-When training and inference take turns using the same GPUs, other paths such as local transfer or IPC—memory sharing between processes—are possible. It is difficult to place them and the three methods above into one universal speed ranking. We also should not assume that other training backends, such as FSDP, support the same options as the Megatron path described here.
+Supported transfer paths depend on the training backend (such as Megatron or FSDP) and GPU placement; shared-GPU deployments where training and inference alternate on the same devices can use local copies or IPC (inter-process memory sharing).
 
 ## Choosing a transfer method for the environment
 
-The choice depends not only on model size, but also on **the number of nodes on each side and the available communication paths**.
+The choice depends on model size together with **the number of nodes on each side and the available communication paths**.
 
 | Method | When to consider it first |
 |---|---|
@@ -66,34 +60,34 @@ The choice depends not only on model size, but also on **the number of nodes on 
 | P2P | Both training and inference span multiple nodes |
 | Disk-delta | No direct GPU fabric, or full-weight transfer volume is a concern |
 
-The Miles paper reports that P2P was slower than broadcast on a single node, while its advantage grew as the number of nodes on both sides increased. Multiple senders can contribute bandwidth and avoid sending unnecessary shards. In a small deployment, CPU preparation costs may outweigh these benefits. These are observations under the paper's measurement conditions, not a universal speed ranking. [Miles v0.1, §4.2–4.3](https://arxiv.org/abs/2609.08368)
+In the Miles paper, P2P was slower than broadcast on a single node, while its advantage grew as both training and inference scaled across multiple nodes. On small deployments, sender CPU preparation dominates, whereas multi-node setups benefit from aggregated multi-sender bandwidth and selective shard transfer. [Miles v0.1, §4.2–4.3](https://arxiv.org/abs/2609.08368)
 
 ## Resuming generation with the new weights
 
-Now suppose we switch from deployed version v20 to new weights v21. GPUs A/B participate in the same inference execution, and we assume this model requires requantization after receiving weights. The example below updates weights after winding down and stopping existing generation. It assumes that **ongoing generation has been safely stopped or completed before the first change to the inference weights in use**.
+Consider switching from deployed version v20 to new weights v21 on GPUs A and B participating in the same inference execution, for a model requiring post-transfer requantization, assuming **ongoing generation has been safely paused or completed before overwriting active inference weights**.
 
 <RLFigure id="rl-15/03-policy-version-transition" alt="The trainer prepares v21 and transfers it to A and B. After copying finishes, each GPU still has requantization to perform; A becomes ready first and B later. New v21 requests are allowed after both participating workers are confirmed ready. Rules for handling existing requests and old KV are determined before the transition." />
 
-In the figure, copying finishes at the same time for A and B. A finishes requantization first, while B is still converting its weights. Under this transition protocol, generation does not resume across the system just because A is ready. The system checks that both GPUs participating in the same computation are ready to use consistent new weights.
+In the figure, copying finishes simultaneously on A and B, while A completes requantization before B. Under this protocol, v21 requests are admitted only after both participating GPUs confirm they are ready with consistent new weights.
 
-Here, **requantization rebuilds the received weights in the low-precision representation used by the inference kernel**. The required quantized values, scales, and related data must be ready before that kernel can run. This is why values arriving on a GPU and the inference representation becoming ready can be different events. The Miles paper includes about 884ms of post-transfer GPU requantization in its Kimi K2 measurement. The bars illustrate the ordering; they do not reproduce that timing. [Miles v0.1, Table 8](https://arxiv.org/abs/2609.08368)
+Here, **requantization converts received weights into the low-precision format expected by the inference kernel**. Because quantized values and scales must be ready before the kernel executes, weight arrival in GPU memory and inference readiness occur at different times. The Miles paper’s Kimi K2 benchmark includes roughly 884 ms of post-transfer GPU requantization. [Miles v0.1, Table 8](https://arxiv.org/abs/2609.08368)
 
-Not every model requires requantization after reception. Depending on the implementation, weights may also need to be rearranged or packed in the order expected by the inference kernel. If the sender has already completed that preparation, the receiver need not repeat it. The earlier preparation stage and this stage do not imply that the same conversion must always run twice.
+Depending on model precision and kernel conventions, requantization or layout packing is performed on either the sender or the receiver—or skipped when unnecessary.
 
-**Handling existing requests and KV caches is a switching task separate from converting the weights themselves.** The right side of the figure shows what else must be checked before generation resumes. Merely changing the version string to v21 does not guarantee readiness, so admitting new requests must be tied to actual completion signals.
+**Handling existing requests and KV caches is a transition task separate from weight conversion.** Merely bumping the version tag to v21 does not guarantee readiness; admitting new requests must be gated on actual completion signals.
 
-There are several options for ongoing v20 requests. We can wait for them to finish, abort and retry them, or continue partial generation in a supported way. In every case, the actual generation version must be recorded. If the policy changes midway through one response, finer-grained version records may be needed, as discussed in Article 10.
+In-flight v20 requests follow the chosen policy—draining to completion, aborting and retrying, or continuing partial generation—while recording their actual generation version. When a policy switches mid-response, fine-grained version tracking is required as covered in [Asynchronous RL and Stale Data](/en/posts/rl-async-staleness/).
 
-KV computed with the previous weights also needs attention. Identical tokens do not mean that new weights can unconditionally be used with old KV. Which caches to invalidate and which contexts to recompute must follow the engine's update protocol. We cannot assume that every system clears its entire cache in the same way.
+Invalidation or recomputation of KV caches built under previous weights must likewise follow the inference engine’s update protocol consistently.
 
-We can also consider configurations that transition workers one at a time rather than stopping the entire fleet at once. Such configurations must manage which requests run on which consistent set of workers at which version. The figure does not prescribe all of those deployment methods; it illustrates **the condition that generation must not start in an intermediate state where only some tensors have been updated**.
+Even under rolling deployments that transition workers sequentially rather than pausing the entire fleet, the system must track which requests run on which consistent worker set and uphold **the atomic transition invariant that generation never starts on a half-updated weight state**.
 
 ## Considering sync frequency and total time together
 
-Frequent weight transfers make it easier for the generator to use a more recent policy, but incur conversion, communication, and resumption costs more often. Less frequent transfers reduce those costs, while potentially increasing the difference between the policy being trained and the generation policy. This connects to the same decisions as staleness management in Article 10. We must also check whether the configured update interval is measured in rollout iterations or actual optimizer updates. Those counts are not automatically the same unit.
+Frequent weight transfers keep the generator closely aligned with the latest policy at the cost of more frequent conversion, communication, and resumption overhead. Less frequent transfers reduce sync cost while widening the gap between training and generation policies—directly tied to staleness control in [Asynchronous RL and Stale Data](/en/posts/rl-async-staleness/). Always verify whether the configured sync interval counts rollout iterations or actual optimizer updates.
 
-If a large model is transferred after every short training update, weight sync may take longer than the update itself. This is conditional on the amount of training computation, transfer size, GPU and node placement, and network. We cannot declare in advance that generation always takes the longest or that one transfer method is always the fastest.
+Transferring a large model after every short training update can make weight sync slower than the update itself. Sync cost share and the optimal transfer path must therefore be determined empirically for the given training compute, model size, and node topology.
 
-Measurement needs to include not just transferred bytes, but also resharding and format conversion, actual data movement, application and post-processing, and confirmation and resumption. If recomputing KV slows down the first request, that cost also needs to be observed. If pure network transfer becomes faster but overall RL does not, we can check whether the cost has moved to another stage.
+Performance measurement must include not only network bytes transferred, but also resharding and format conversion, data movement, application and post-processing, confirmation and resumption, and first-request latency from KV recomputation. If faster raw network transfer fails to speed up end-to-end RL steps, check whether the bottleneck shifted to another stage.
 
-Once the new weights are applied to the inference engine, experience generation can begin again. This cycle of generating experience, learning from rewards, and transferring new weights brings the series to a close. Looking at both the computations within each stage and how experience and weights move between engines helps us understand the overall flow of an RL system.
+Once the new weights take effect on the inference engine, the next cycle of experience generation begins. Next, [LLM RL in Review: From Token Choices to the System Loop](/en/posts/rl-summary/) connects the entire flow—from token choices and learning signals to the closed system loop.

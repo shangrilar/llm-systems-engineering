@@ -6,13 +6,11 @@ description: "When KV space runs out during generation, pause some requests to r
 date: 2026-09-19
 ---
 
-[KV Cache Management and PagedAttention](/en/posts/paged-kv-cache/) reduced wasted storage by allocating only the blocks needed as KV grew. But as generation continues, the KV actually needed also grows. Even with flexible block management, there can come a point when no blocks remain available to allocate.
-
-This article begins with ongoing requests running out of KV space. It then explains how pausing some requests makes room for others to progress, and how the paused requests can later resume. We will compare recomputing the KV needed to resume with storing it outside the GPU and bringing it back, then examine how these operations affect the time users spend waiting.
+Dynamically allocating only the needed blocks with [PagedAttention](/en/posts/paged-kv-cache/) greatly reduces unused reservation waste. However, as generation continues and the actual KV of ongoing requests keeps growing, the free block pool can run dry even without admitting new requests. At that point, the inference engine pauses some requests to reclaim blocks, then restores and resumes them once space becomes available.
 
 ## Running out of KV space during generation
 
-Having space for a request's input KV when it first runs does not mean that all the space needed until generation ends has been secured. Each time a selected output token is processed as the next input, new KV is added. Once the last block is full, another block is needed.
+Even after starting generation with space for the input context's KV, each selected output token adds new KV when processed as the next input, so a new block is needed once the last block fills up.
 
 Let us use a smaller pool than in the previous article. The entire KV pool consists of 4 physical blocks, each holding KV for four positions. Requests A and B use 2 blocks each and share no blocks. A cell in the figure represents storage for one token position's KV, and its number indicates the position within that request.
 
@@ -40,11 +38,11 @@ Excluding B from the next batch reduces the number of tokens processed in that e
 
 The first scene in Figure 2 skips only B's execution, so the free-block count remains 0. In the next scene, releasing P2 and P3, which B exclusively owned, raises that count to 2. The engine allocates P2 to A and connects it in A's block table. When A processes its next input, KV for position 8 is written into P2's first slot. A now stores 9 KV positions in 3 blocks, leaving P3 as the one free block.
 
-Releasing a block means making its space available for allocation again. It does not require setting every value to zero. Another request can later receive that space and write its own KV. This example uses exclusive blocks, so both blocks can be reclaimed. As we saw in the previous article, shared blocks still referenced by other requests must remain in place.
+Releasing a block does not mean zeroing out its data; it returns the block to the free pool so another request can overwrite it. Because this example uses exclusive blocks, both blocks can be reclaimed, whereas shared blocks still referenced by other requests remain in place while their reference count is non-zero.
 
-Pausing an ongoing request and reclaiming its resources so that other requests can progress is called <strong>preemption</strong>. Here we focus on request-level preemption in response to KV space shortages. The engine adjusts which requests will run between model execution steps; this does not mean forcibly interrupting a GPU kernel that is already running.
+Pausing an ongoing request and reclaiming its resources so other requests can progress is called <strong>preemption</strong>. Rather than forcibly interrupting a running GPU kernel, this is request-level preemption in which the scheduler adjusts the next batch between model execution steps.
 
-Paused B is neither completed nor canceled. It waits to resume while preserving request state such as its input and generated token history, generation settings, and how much output has already been delivered. Because its GPU KV has been released, however, the KV needed for computation must be made available when B runs again.
+Paused B waits to resume while preserving its input and generated token history, generation settings, and output delivery position. Because its GPU KV has been released, the KV required for computation must be recovered before B runs again.
 
 ## Recompute KV from token history
 
@@ -70,7 +68,7 @@ The original generation process therefore does not need to be repeated token by 
 
 ## Restore KV stored outside the GPU
 
-Another way to reclaim GPU KV space is to keep the computed values in memory outside the GPU. Bringing those values back to the GPU when the request runs again is the approach called <strong>swapping</strong>. Here we will use CPU memory for storage. This is an alternative available at the same point of preemption, not an additional step performed after recomputation.
+Another way to reclaim GPU KV space is <strong>swapping</strong>: storing computed KV in external memory such as CPU memory and restoring it to the GPU when the request resumes. Swapping is an alternative to recomputation chosen at the same preemption point.
 
 Return to the point where B had delivered x1 and held 8 KV positions in two blocks. The engine copies B's KV to CPU memory. Once the copy has finished and the values are safely stored, it can release the two GPU blocks and allocate that space to other requests. Overwriting the space before the transfer finishes could lose the KV being preserved, so the engine must also manage when blocks are released.
 
@@ -91,8 +89,6 @@ The resources required by the two methods can be distinguished as follows.
 
 Recomputation cost depends on the number of tokens to process and the model's execution efficiency. Swapping cost depends on how much KV must be moved and the available transfer bandwidth between CPU and GPU. Which method is preferable therefore varies with context length, hardware, and how the engine executes work. The [PagedAttention paper](https://arxiv.org/html/2309.06180v1#S4.SS5) compares both methods while considering computation performance and transfer bandwidth together.
 
-This comparison explains the principles of the two methods. Which methods are actually supported and chosen depends on the engine and its version.
-
 ## Output delays from pausing and recovery
 
 Finally, let us follow the recomputation example over time. When B pauses after delivering x0 and x1, its two blocks are released. A receives one of them and continues generating, while B waits to resume without GPU KV.
@@ -105,8 +101,8 @@ In this example, A grows from 9 to 12 KV positions and then finishes generating.
 
 The bottom of Figure 5 shows B's outputs as received by the user. After x1, no new output arrives while B waits and recomputes KV. Generation continues only after recomputation finishes and x2 is selected and delivered. The user experiences a long gap between x1 and x2. The [vLLM preemption documentation](https://docs.vllm.ai/en/latest/configuration/optimization/#preemption) also explains that pausing and recomputation can increase request latency.
 
-In this example, A's completion makes room for B to resume. More generally, the resumption time depends on total available space and execution order as well as other requests completing. A request does not necessarily run the moment space becomes available. The scheduler must decide which requests to execute next alongside the others.
+In this example, A's completion creates room for B to resume. More generally, resumption timing depends on total available space as well as the scheduler's priority and token budget.
 
-Preemption lets some requests continue when resources are insufficient. The paused requests, in turn, must wait and recover the state needed to run again. If this happens repeatedly, the engine may compute the same history or transfer the same KV many times while producing little new output.
+Preemption lets some requests keep making progress when KV space runs out, but paused requests pay waiting and recovery costs. If preemption happens repeatedly, the engine can fall into a state where it repeatedly recomputes the same history or transfers the same KV while producing almost no new output.
 
-The number of requests admitted at once is therefore not enough to judge how well inference is progressing. We also need to examine how much new output was actually produced, how long users waited for the first output, and how long the gaps between outputs became. The next article, [Inference Metrics: Latency and Throughput](/en/posts/inference-metrics/), explains how to measure the waiting, execution, and recovery processes covered so far.
+Concurrency alone is therefore not enough to evaluate the health of an inference system. [Inference Metrics: Latency and Throughput](/en/posts/inference-metrics/) defines how to measure wait time until the first output, gaps between outputs, and effective server-wide throughput together.

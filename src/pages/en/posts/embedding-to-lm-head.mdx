@@ -6,7 +6,7 @@ description: "Follow text through token IDs, vectors, and vocabulary scores, and
 date: 2026-09-09
 ---
 
-In the previous article, we looked at LLM systems engineering as the work of connecting models, hardware, and workloads. We will now start with models. To understand the computations inside a model, we first need to understand how its input changes form and follows a path toward the output. This article uses a decoder-only Transformer to explain the overall structure and the roles of the embedding layer and the LM Head at either end.
+Large language models neither take raw text directly as input nor output the next token directly as characters. A string is converted into integer IDs and continuous vectors, passes through dozens of decoder blocks, and is finally projected into a score vector over the entire vocabulary. This chapter outlines the overall skeleton of a decoder-only Transformer, focusing on how tensor shapes transform through the embedding layer and the LM Head at either end.
 
 ## The Overall Structure of a Model
 
@@ -14,7 +14,7 @@ We can simplify the structure of an LLM as **an embedding layer → multiple dec
 
 [![The left panel summarizes the architecture as an embedding layer, a decoder block repeated N times, and an LM Head. The right panel expands the same structure into decoder blocks 1, 2, …, N.](/images/embedding-to-lm-head/en/01-model-overview.png)](/images/embedding-to-lm-head/en/01-model-overview.png)
 
-Expanding “Decoder block × N” on the left gives the sequence of blocks on the right. The output of one block becomes the input to the next. Repetition here means stacking blocks with the same structure; each block generally has its own weights. For now, we will keep the internals of each block in a single box and focus on how the inputs and outputs connect.
+Expanding “Decoder block × N” on the left yields the sequence of blocks on the right, where the output of one block becomes the input to the next. While the same block architecture is stacked N times, each block generally has its own weights. For now, we treat the inside of each block as a single transformation box and focus on how input and output tensors connect at both ends of the model.
 
 ## The Tokenizer: Converting Text to IDs
 
@@ -22,7 +22,7 @@ Before text enters the model, it must first pass through a **tokenizer**. The to
 
 [![The Qwen3 tokenizer splits Hello world! into Hello, world with a leading space, and an exclamation mark, mapping them to IDs 9707, 1879, and 0.](/images/embedding-to-lm-head/en/02-tokenizer.png)](/images/embedding-to-lm-head/en/02-tokenizer.png)
 
-For example, the Qwen3 tokenizer splits `Hello world!` into `Hello`, ` world`, and `!`, which map to IDs `9707`, `1879`, and `0`. The `␣` symbol in the diagram makes the space before `world` visible. These IDs are numbers that distinguish tokens. **The magnitude of an ID does not indicate the token’s meaning or importance.** This list of IDs is then passed to the embedding layer.
+For example, the Qwen3 tokenizer splits `Hello world!` into `Hello`, ` world`, and `!`, mapping them to IDs `9707`, `1879`, and `0`. The `␣` symbol in the diagram makes the space before `world` visible. Each ID is simply a unique index specifying a row in the vocabulary table; the numeric magnitude itself carries no semantic order or importance. This list of IDs is then passed to the embedding layer.
 
 ## The Embedding Layer: Looking Up a Vector for Each ID
 
@@ -30,7 +30,7 @@ The embedding layer retrieves the **embedding vector** for each token ID. A vect
 
 [![Rows corresponding to IDs 9707, 1879, and 0 are selected from the embedding table and returned in input order. The vector dimension and values are illustrative.](/images/embedding-to-lm-head/en/03-embedding-lookup.png)](/images/embedding-to-lm-head/en/03-embedding-lookup.png)
 
-For an input ID of `9707`, the layer retrieves the corresponding row of the table. Three input token IDs produce three vectors in the same order. This operation is called an embedding lookup. The diagram omits some rows of the full table and highlights the three rows being looked up. Regardless of their row order in the table, the output follows the input ID order: `9707`, `1879`, `0`. The four-dimensional vectors and their values are illustrative examples.
+For an input ID of `9707`, the layer retrieves the corresponding row of the table. Passing three token IDs returns three vectors in the same order—an operation called an embedding lookup. Regardless of how rows are ordered in the table, the output follows the input ID order: `9707`, `1879`, `0`.
 
 ## Decoder Blocks: Dimensions Stay the Same, Vector Values Change
 
@@ -38,7 +38,7 @@ The vectors from the embedding layer enter a decoder block. If there are T token
 
 [![Three four-dimensional input vectors pass through a decoder block. The output still has three rows and four columns, but the values inside the cells have changed.](/images/embedding-to-lm-head/en/04-decoder-shape.png)](/images/embedding-to-lm-head/en/04-decoder-shape.png)
 
-The important point is that **the vector values change even though the input and output dimensions are the same**. As tokens pass through a decoder block, their vector values change to incorporate information from preceding tokens. The output then becomes the input to the next decoder block. Multiple blocks transform the vector values in sequence while maintaining the same input and output shape. Starting with the next article, we will examine the internal structure responsible for these transformations.
+The key point is that **the input and output shape remains `T × d` while the vector values are updated**. As tokens pass through a decoder block, each token's vector incorporates contextual information from preceding tokens. This output feeds into the next decoder block, refining the representations layer by layer while keeping the same tensor shape.
 
 ## The LM Head: Converting Vectors to Vocabulary Scores
 
@@ -46,6 +46,8 @@ After passing through the decoder blocks and the final normalization, the token 
 
 [![The LM Head maps token representations of shape T × d to vocabulary scores of shape T × V. Each output column corresponds to one token ID in the vocabulary.](/images/embedding-to-lm-head/en/05-lm-head.png)](/images/embedding-to-lm-head/en/05-lm-head.png)
 
-These scores are called **logits**. Logits are not yet probabilities; they provide the basis for selecting the next token. During generation, we use the scores from the last input position. For example, with three input tokens, the scores at the third position are used to select the following token. The embedding layer retrieves vectors for input IDs, while the LM Head uses vectors that incorporate context to calculate scores for possible next tokens.
+These scores are called **logits**. Logits are unnormalized scores that pass through softmax to guide next-token selection. During generation, the logits at the last input position determine the next token. Whereas the embedding layer looks up a `d`-dimensional vector for each token ID, the LM Head projects the context-enriched `d`-dimensional vector back into scores over the `V`-dimensional vocabulary space.
 
-We have now followed the full path from text to token IDs, vectors, and vocabulary scores. In the next article, we will examine the internals of the decoder block that we have represented as a single box. We will begin with residual connections and RMSNorm to understand the block’s structure and see where Attention and the MLP fit within it.
+At production model scale, the vocabulary size `V` accounts for a substantial share of system memory and compute. In **Qwen3.5-9B** (`d = 4,096`, `V = 248,320`), for instance, either the embedding table or the LM Head weight matrix alone contains roughly 1.02 billion parameters (about 2 GB in BF16). During training in particular, materializing the full `T × V` logits tensor over a long sequence `T` causes memory consumption to spike sharply, making optimizations such as sharding the vocabulary dimension across GPUs or computing loss in chunks essential in distributed setups.
+
+We have traced the full path transforming text from `T` token IDs through `T × d` representations to `T × V` vocabulary scores. In the next chapter, we open the decoder block box and examine its structural backbone: residual connections and RMSNorm.

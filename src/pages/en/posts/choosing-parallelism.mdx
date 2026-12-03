@@ -6,54 +6,42 @@ description: "First partition the model so the workload can run, then replicate 
 date: 2026-09-18
 ---
 
-When using multiple GPUs, the first problem is **to load the model and build a configuration that can actually process the workload**. Once that works, we can add more groups running the same model to handle different inputs. We then adjust whether to devote more GPUs to one model's computation or keep more independent replicas.
+Choosing a parallelism strategy for a given set of GPUs follows a three-step workflow: **(1) partition the model so the target workload fits in memory and runs, (2) replicate that minimal runnable unit to scale throughput, and (3) tune the split-versus-replication ratio to match latency/throughput targets and the interconnect topology**.
 
-This article uses inference with a Dense model that processes independent requests using fixed weights to examine how a TP-partitioned model can be replicated with DP.
+We walk through this decision process using Dense-model inference combining TP and DP.
 
 ## First, make room to run the workload
 
-Loading model weights onto a GPU does not by itself make the workload runnable. Memory is also needed for activations produced during computation, state maintained for each request, communication buffers, and other uses. A configuration is feasible when **the values needed to process the target inputs fit on each GPU**.
+GPU memory must accommodate not only model weights, but also activations, KV cache, and communication buffers. When weights plus runtime overhead exceed one GPU, partition the model first: [TP](/en/posts/tensor-parallelism/) for weights and matrix ops, [PP](/en/posts/pipeline-parallelism/) for layers, [EP](/en/posts/expert-parallelism/) for MoE experts, and [SP](/en/posts/sequence-parallelism/) or [CP](/en/posts/context-parallelism/) for long-context activations and KV cache.
 
-If the weights are too large, the model can be partitioned across GPUs. [TP](/en/posts/tensor-parallelism/) divides weights and their computation, while [PP](/en/posts/pipeline-parallelism/) divides model layers. For a MoE model, [EP](/en/posts/expert-parallelism/) can partition expert weights. If activations or a long context consume much of the memory during execution, [SP](/en/posts/sequence-parallelism/) or [CP](/en/posts/context-parallelism/) can also be considered. If one GPU already handles the required workload adequately, there is no need to start by partitioning it.
-
-For the figure, suppose the model weights occupy 24 GiB and each GPU has 24 GiB available. GiB is a capacity unit based on powers of two. We assume another 8 GiB per GPU for request state, activations, buffers, and other execution memory besides weights.
+Figure 1 illustrates fitting a model requiring 24 GiB of weights and 8 GiB of execution memory (32 GiB total) onto 24 GiB GPUs.
 
 [![One GPU cannot hold 24 GiB of weights plus 8 GiB for execution. With TP2, each GPU holds 12 GiB of weights and 8 GiB for execution, leaving 4 GiB free.](/images/choosing-parallelism/en/01-make-it-fit.png)](/images/choosing-parallelism/en/01-make-it-fit.png)
 
-On the left, weights alone consume all 24 GiB. Adding the 8 GiB needed for execution brings the total to 32 GiB, which does not fit. Connecting more GPUs does not automatically turn their memory into one large space: the configuration must actually partition weights or data used during execution.
-
-On the right, TP partitions the weights across two GPUs. W1 through W4 represent four weight shards. GPU 0 holds W1 and W2, while GPU 1 holds W3 and W4, reducing weights per GPU to 12 GiB. Adding 8 GiB for execution gives 20 GiB, leaving 4 GiB free. The two GPUs can now form **a group that jointly computes each request**.
-
-These numbers illustrate a capacity relationship. In practice, not all weights may partition evenly, and execution memory changes with input length, the number of requests processed together, and TP size. [Peak memory use and headroom](https://docs.vllm.ai/en/latest/serving/parallelism_scaling/) therefore need to be checked while running the target workload.
+On one GPU, weights alone fill all 24 GiB, leaving no room to run. Partitioning weights with **TP 2** (`W1, W2` on GPU 0; `W3, W4` on GPU 1) brings each GPU to 12 GiB weights + 8 GiB execution = 20 GiB, leaving 4 GiB of headroom. Because non-sharded layers and dynamic KV cache vary with workload parameters, always measure peak memory at the target sequence length and batch size ([vLLM Parallelism Scaling](https://docs.vllm.ai/en/latest/serving/parallelism_scaling/)).
 
 ## Replicate the working group to increase throughput
 
-Suppose two GPUs can now process the workload, and two more GPUs are available. We can place the same weight shards from GPUs 0 and 1 on GPUs 2 and 3 to create **another model replica**. Running that additional model replica also takes two GPUs.
-
-In the next figure, requests A and B go to group 1, and C and D go to group 2. W shards with the same name and color contain identical weights. Double-headed arrows indicate communication within a group.
+Once two GPUs form a runnable TP 2 unit and two more GPUs are available, replicating the same TP 2 layout onto GPUs 2 and 3 produces **TP 2 × DP 2**.
 
 [![Replicate the TP group on GPUs0 and1 onto GPUs2 and3. GPUs0 and2 hold W1/W2; GPUs1 and3 hold W3/W4. Both GPUs in group1 compute A/B, and both GPUs in group2 compute C/D.](/images/choosing-parallelism/en/02-replicate-the-group.png)](/images/choosing-parallelism/en/02-replicate-the-group.png)
 
-Within group 1, both GPU 0 and GPU 1 participate in computing A and B. They hold different parts of the weights, so each performs its assigned computation and exchanges the required results. GPU 0 does not handle only A while GPU 1 handles only B. In group 2, the two GPUs similarly compute C and D together.
-
-The two groups, however, process different requests independently. Each group maintains the state of its own requests and does not need to combine intermediate results with the other group. This is **TP 2 × DP 2**. TP 2 means that two GPUs jointly process one partitioned model replica, and DP 2 means running two copies of that configuration. **The unit replicated by DP may be a single GPU or [a model replica spanning multiple GPUs](https://docs.vllm.ai/en/stable/serving/data_parallel_deployment/).**
-
-More replicas create room to process more requests in the same amount of time. The number of GPUs participating in one request stays the same, while more groups become available for other requests. Throughput can increase when enough requests arrive and work is distributed evenly across the groups.
+Group 1 (GPUs 0–1) serves requests A and B while group 2 (GPUs 2–3) independently serves C and D. Each group uses internal TP communication to combine weight-shard outputs, with zero intermediate exchange between groups. Thus **the unit replicated by DP can be either a single GPU or a multi-GPU model instance** ([vLLM Data Parallel Deployment](https://docs.vllm.ai/en/stable/serving/data_parallel_deployment/)).
 
 ## Adjust GPUs per model and the number of replicas
 
-Being able to run on two GPUs does not mean using the remaining GPUs for replication is always optimal. The same four GPUs can hold **two model replicas on two GPUs each**, or **one model replica on four GPUs**. We first found a configuration that could run the workload; now we compare performance among feasible configurations.
+Whether to deploy four GPUs as **TP 2 × DP 2** or **TP 4 × DP 1** depends on workload targets.
 
 [![The same four GPUs form two TP2 replicas or one TP4 replica. Both arrangements process requests A/B/C/D; compare memory headroom per GPU, request latency, total throughput, and communication within each group.](/images/choosing-parallelism/en/03-balance-shards-and-replicas.png)](/images/choosing-parallelism/en/03-balance-shards-and-replicas.png)
 
-In TP 2 × DP 2 at the top, requests are assigned to two groups. In TP 4 × DP 1 below, all four GPUs form one group and participate in computing the requests. **One group can also batch multiple requests together.** Having one replica therefore does not restrict it to processing one request at a time.
+- **Larger TP (`TP 4 × DP 1`)**: expands per-GPU weight and KV-cache headroom and aggregates weight-read bandwidth for a single request, favoring lower latency. However, per-layer All-Reduce overhead and smaller matrix shards eventually cap efficiency. Even a single replica still batches multiple requests concurrently.
+- **Larger DP (`TP 2 × DP 2`)**: runs more copies of a lower-overhead TP unit, favoring higher total throughput when request traffic is high and evenly balanced.
 
-Increasing TP size can distribute weights and the computation that can be partitioned across more GPUs. It may shorten execution time for one request or increase memory headroom, but communication and waiting between operations also matter. Four participating GPUs are not always faster than two.
+The right comparison metric is therefore not a single isolated number, but **maximum sustained throughput that meets the target latency SLA (including tail latency) under identical model, precision, and context-length conditions**.
 
-Conversely, smaller TP groups allow more replicas on the same GPU budget. More groups can handle different requests, but each group's processing speed and the number of requests it can batch affect total throughput. **Doubling the number of replicas alone does not establish that total throughput doubles.**
+Grounding this in concrete hardware and model scales makes the rule of thumb clear:
 
-Compare latency and throughput together. Latency runs from a request's arrival to its completion, including time spent in a queue. Throughput is work completed per unit time. With the same model, precision, input and output lengths, and arrival conditions, compare **sustained throughput within the allowed latency target**. Examine slow requests as well as the average.
+- **Models that fit comfortably on one GPU**: **Qwen3.5-9B** (~18 GB in BF16) fits weights plus large KV caches on a single **H200 SXM** (141 GB HBM3e, 900 GB/s NVLink). To maximize throughput, replicate as `TP 1 × DP 8`; apply TP 2–4 inside intra-node NVLink only when strict low-latency targets require it.
+- **Large models and MoE models**: For models exceeding one GPU or MoE architectures like **Inkling 2 Mini** (26.4B total, **128 experts per layer**, Top-8), the standard hierarchical layout **keeps high-frequency collectives (TP, EP) inside the fast intra-node NVLink (900 GB/s) domain**, while scaling lower-frequency or P2P dimensions (**DP, PP**) across nodes ([topology considerations in Ring and Tree](/en/posts/collective-ring-tree/)).
 
-Which GPUs form each group also matters. If links within GPUs 0–1 and within GPUs 2–3 are fast, but the connection between those pairs is slower, [keeping TP's repeated communication inside each fast-connected pair](/en/posts/collective-ring-tree/) may be beneficial.
-
-**First make the workload runnable, replicate that configuration, then adjust partitioning and replication to meet the actual goal.** This is a starting order for reasoning. Changing placement can change whether computation, communication, or request queueing limits the overall run, so memory, latency, and throughput must be checked again in the new configuration.
+Ultimately, parallelism design is an iterative loop of **making it fit → replicating → tuning the split/replica ratio against SLA**, re-measuring memory, latency, and throughput bottlenecks after every configuration change.

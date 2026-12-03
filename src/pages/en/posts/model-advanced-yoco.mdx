@@ -6,9 +6,9 @@ description: "Follow shared KV from early to late layers and trace new-token pro
 date: 2026-09-29
 ---
 
-In [cross-layer KV sharing](/en/posts/model-advanced-cross-layer-kv/), a later layer also reads Keys and Values produced by an earlier layer. YOCO (You Only Cache Once) divides these roles between the early and late parts of the model. The early part prepares shared KV containing context, and multiple later layers read it.
+In [cross-layer KV sharing](/en/posts/model-advanced-cross-layer-kv/), a few adjacent layers reused the same Keys and Values. YOCO (You Only Cache Once) extends this division of roles across the entire model: the early half prepares a shared KV bank capturing the context once, and every layer in the later half reads from it.
 
-This division changes computation dependencies as well as storage. <strong>If the early part alone can prepare past KV, must the later part compute every past position to produce the first answer token?</strong> We will examine the architecture and attention operation, then answer this by separating new-token processing from the initial processing of a prompt. Finally, we will compare how early-layer state and shared KV storage change as context grows.
+This architectural split has system-level consequences beyond saving memory. **If the early half alone completes the shared KV over the entire past context, the later half no longer needs to compute every past prompt position just to generate the first output token.** This article analyzes YOCO's cross-attention structure, its dependencies during generation and prefill, and how its cache scales with context length.
 
 ## Early layers produce shared KV; later layers read it
 
@@ -16,13 +16,13 @@ This division changes computation dependencies as well as storage. <strong>If th
 
 <a href="/images/model-advanced-yoco/en/01-producers-and-readers.png?v=fb235d2fc229" id="figure-1"><picture><source width="720" height="2896" media="(max-width: 600px)" srcSet="/images/model-advanced-yoco/en/01-producers-and-readers-mobile.png?v=9371ad347505" /><img width="2400" height="3372" src="/images/model-advanced-yoco/en/01-producers-and-readers.png?v=fb235d2fc229" alt="Each self-decoder layer reads and updates its own recurrent or local state. The final representation M produces global KV, which both cross-decoder layers read with their own Queries." loading="lazy" /></picture></a>
 
-The final representation M from the first two layers contains contextual information at each position. Projecting M into Keys and Values produces global KV. Here, global means that the later part can read the long history. It does not permit reading future positions.
+The final representation M from the first two layers contains contextual information at each position. Projecting M into Keys and Values produces global KV. Here, global means that the later half causally reads the entire past context up to the current position.
 
 Both later layers read the same global KV. But hidden representations change through the layers, and Query projection weights differ by layer. Each layer therefore determines again how much to use each position, even when reading the same data. The blue hidden-state path and teal KV-read paths show this relationship.
 
 State 1 and State 2 on the right belong separately to the two early layers. Teal arrows indicate reads, and orange arrows indicate updates. With a recurrent self-decoder, each layer retains an accumulated state; with sliding-window attention, each retains KV for a recent window.
 
-The paper’s “cache once” refers to the <strong>global KV</strong> shared by the later part. It does not mean that all model state becomes one physical store. At fixed model size and window size, early-layer state has a bound independent of context length, while global KV grows with every new position.
+The paper’s “cache once” refers specifically to the **global KV** shared across the entire later half. Each layer in the early half separately maintains a fixed-size local or recurrent state independent of context length, while only the global KV grows linearly with context length as new positions arrive.
 
 Separating the roles does not skip model depth. A position’s representation passes through the early part into the later part, and every layer includes normalization, residual, and FFN computation as well as attention. These operations are folded into the layer boxes.
 
@@ -38,7 +38,7 @@ Multiplying q by the transpose of K gives [1×2] × [2×4] = [1×4]. These four 
 
 Those weights mix the four rows of V. The result o of [1×4] × [4×2] has shape [1×2], and output projection <math><msub><mi>W</mi><mtext>O</mtext></msub></math> maps it back to the model width, [1×4]. Changing the source of KV retains attention’s roles: computing scores, assigning position weights, and forming a weighted sum of Values.
 
-M and the later-layer h are representations of the same token sequence at different depths. Cross-attention does not require a different language or a separate input sequence. The M → K/V path in the figure creates the values initially. Generation reads previously created K/V from the cache, rather than reprojecting all past M on every step.
+Here, cross-attention connects the early half's output M and the later half's hidden state h of the same token sequence, rather than two distinct sequences. The M → K/V path in the figure creates the values initially; during generation, the model reads cached K/V rather than reprojecting all past M on every step.
 
 ## A new token passes through both parts
 
@@ -50,9 +50,9 @@ The current token first passes through self-decoder 1, reading and updating that
 
 The early part’s final representation <math><msub><mi>m</mi><mtext>4</mtext></msub></math> produces the current Key and Value, appended as row p4 in global KV. The later layers can now read five positions, p0 through p4. Cross-decoder 3 reads with its own Query and passes the result to the next layer. Cross-decoder 4 forms a new Query from the changed representation and reads the same five positions.
 
-The LM head takes the final representation and produces scores for the next token. The selected <math><msub><mi>x</mi><mtext>5</mtext></msub></math> is <strong>the input to the next execution</strong>. Selecting it does not mean that p5’s KV already exists. On the next execution, this token also passes through both parts and updates the required states.
+The LM head takes the final representation and produces scores for the next token. The selected <math><msub><mi>x</mi><mtext>5</mtext></msub></math> is **the input to the next execution**. Immediately after selection, only the next token ID is determined; the state and KV for p5 are created on the next step when this token passes through both halves.
 
-Shared KV therefore does not allow the self-decoder to stop during generation. The early part still has to create global KV for each new position. What the next section skips is the later part at past positions unnecessary for the first output, rather than the early part for a new token.
+Consequently, the self-decoder still runs for every new token during generation to produce that position's global KV. What the next section skips is not the early half for a new token, but the later half at past positions unnecessary for producing the first output.
 
 ## Keeping only the computation needed for the first output
 
@@ -80,4 +80,4 @@ YOCO’s storage reduction thus combines two effects. The early part does not ac
 
 Shared KV grows with context, and each later layer still performs computation to read it.
 
-The key question for YOCO was whether past outputs of the later part produce state needed by subsequent computation. The next article examines how CED changes the scope of skipping when encoder-derived global information is used alongside the decoder’s own local state.
+In YOCO, the criterion governing prefill skipping is whether past outputs of the later half produce state required by subsequent computation. Next, [CED](/en/posts/model-advanced-ced/) examines how this skipping boundary shifts when encoder-derived global information coexists with the decoder's own local state.

@@ -6,9 +6,7 @@ description: "Trace reading, bypass mixing, and writing from the same input, the
 date: 2026-09-28
 ---
 
-In [Residual Connections and RMSNorm](/en/posts/residual-and-rmsnorm/), the basic connection added the result of the current computation to the previous representation. When attention or an MLP produces new information, that result accumulates in the same vector and passes to the next computation.
-
-So far, this advanced model series has focused mainly on reading information across tokens and storing context. We now turn to <strong>how the representation of the same token travels through model depth</strong>. Hyper-Connections (HC) maintain several streams for carrying results and learn the connections that read and update them. We then examine why mHC constrains one of those connections: the bypass mixing path.
+In [Residual Connections and RMSNorm](/en/posts/residual-and-rmsnorm/), the basic connection adds the current computation's result to the previous representation, accumulating it in the same vector. While exchanging information across tokens is a question of attention and context structure, **how a single token's representation is propagated and preserved through model depth** is a question of the residual path. Hyper-Connections (HC) widen the residual stream into multiple paths and learn read, bypass-mixing, and write connections, while mHC constrains repeated bypass mixing to prevent signal blow-up.
 
 ## Layer outputs accumulating in one vector
 
@@ -18,9 +16,9 @@ The left side of Figure 1 shows this accumulation. The right side shows several 
 
 <a href="/images/model-advanced-hc-mhc/en/00-one-or-many-streams.png?v=1de2c2796b41" id="figure-1"><picture><source width="720" height="2220" media="(max-width: 600px)" srcSet="/images/model-advanced-hc-mhc/en/00-one-or-many-streams-mobile.png?v=9ddf05fe8cb2" /><img width="2400" height="1834" src="/images/model-advanced-hc-mhc/en/00-one-or-many-streams.png?v=1de2c2796b41" alt="Left: f1 and f2 are added to e, yielding e+f1+f2. Right: two representations of the same token persist at each depth and update through layer connection boxes." loading="lazy" /></picture></a>
 
-Adding results into one vector does not mean that all earlier information disappears. A trained model can represent the features it needs within that vector. What the next computation receives, however, is an already combined representation. The standard residual connection does not include an operation that retrieves each layer's contribution separately and assigns it a weight.
+Even when accumulated into a single vector, a trained model can represent the features it needs in superposition. Because the next computation block receives a single already-merged representation, however, the standard residual connection has no operation for separating each layer's contribution and reading them with different weights.
 
-Multiple streams allow several d-dimensional representations to coexist at the same point. The two streams in this article hold 2d components in total. Their roles are not prescribed as, for example, grammar in the first stream and meaning in the second. The design gives them room to learn different contents. HC turns this idea into concrete connections.
+Multiple streams allow several d-dimensional representations to coexist at the same point. The two streams in this article hold 2d components in total. Rather than fixing each stream's role in advance, this design leaves room for them to learn different contents. HC implements this idea with explicit connections.
 
 ## Reading from and writing to a wider path
 
@@ -36,7 +34,7 @@ The key distinction in Figure 2 is between <strong>the width of the representati
 
 Let the two streams be <math><msub><mi>x</mi><mn>1</mn></msub></math> = [2, 0] and <math><msub><mi>x</mi><mn>2</mn></msub></math> = [0, 2]. Stacking them as rows gives a 2×2 matrix X. Rows identify streams, and columns identify vector components. The two sizes happen to be equal in this example, but stream count and feature dimension d are different axes.
 
-The left side of Figure 3 takes X through the path that produces F's input and the write contributions. The right side is a <strong>bypass path starting from the same X</strong>. Its mixing operation does not take the read result on the left as its input.
+The left side of Figure 3 takes X through the path that produces F's input and the write contributions. The right side is a **bypass path starting from the same X**, taking the original X directly as input rather than the read result.
 
 <a href="/images/model-advanced-hc-mhc/en/02-read-mix-write.png?v=b6dde97683a1" id="figure-3"><picture><source width="720" height="3298" media="(max-width: 600px)" srcSet="/images/model-advanced-hc-mhc/en/02-read-mix-write-mobile.png?v=832e6d08d251" /><img width="2400" height="2646" src="/images/model-advanced-hc-mhc/en/02-read-mix-write.png?v=b6dde97683a1" alt="H_pre [.75,.25] reads X=[[2,0],[0,2]] as [1.5,.5], with assumed F output [.4,−.2]. H_res=[[.8,.2],[.2,.8]] mixes the same X into B=[[1.6,.4],[.4,1.6]]. The write column [1,.5] times u gives W=[[.4,−.2],[.2,−.1]], and B+W produces [[2,.2],[.6,1.5]]." loading="lazy" /></picture></a>
 
@@ -55,7 +53,7 @@ On the bypass path, the first stream combines 0.8 times the original <math><msub
 
 The read determines what F sees, bypass mixing determines how existing representations pass onward, and the write determines where and how much of the fresh result is added. All three can be described as weighted combinations, but their inputs, outputs, and roles differ.
 
-For n streams, X has shape n×d, the read matrix has shape 1×n, and bypass mixing has shape n×n. This article represents the write coefficients as an n×1 column vector, so multiplying them by F's 1×d output produces an n×d write contribution. The figure's <math><msub><mi>H</mi><mtext>post</mtext></msub></math> is the transpose of the row-vector convention in the original paper. The fact that the example read coefficients sum to one does not imply that all HC read and write coefficients must do so.
+For n streams, X has shape n×d, the read matrix has shape 1×n, and bypass mixing has shape n×n. This article represents the write coefficients as an n×1 column vector, so multiplying them by F's 1×d output produces an n×d write contribution. The figure's <math><msub><mi>H</mi><mtext>post</mtext></msub></math> is the transpose of the row-vector convention in the original paper. Although the read coefficients sum to one in this example, general HC imposes no unit-sum constraint on its read or write coefficients.
 
 ## When mixing repeats through depth
 
@@ -65,7 +63,7 @@ Figure 4 sets all F outputs to zero to isolate this effect. Here, [2, 0] contain
 
 <a href="/images/model-advanced-hc-mhc/en/03-repeated-residual-mixing.png?v=26db084ee4e2" id="figure-4"><picture><source width="720" height="2248" media="(max-width: 600px)" srcSet="/images/model-advanced-hc-mhc/en/03-repeated-residual-mixing-mobile.png?v=6e8e7b3de522" /><img width="2400" height="1894" src="/images/model-advanced-hc-mhc/en/03-repeated-residual-mixing.png?v=26db084ee4e2" alt="Identity keeps [2,0]. Left 2I yields [2,0], [4,0], [8,0], [16,0]. Right H=[[.8,.2],[.2,.8]] yields [2,0], [1.6,.4], [1.36,.64], [1.216,.784], retaining sum 2." loading="lazy" /></picture></a>
 
-With the identity matrix I, [2, 0] remains [2, 0]. Repeatedly applying 2I instead produces [4, 0], [8, 0], and [16, 0]. Values grow along the bypass even without adding new information. This is an example permitted by unconstrained connections, not a prediction that HC must learn this behavior.
+With the identity matrix I, [2, 0] remains [2, 0]. Repeatedly applying 2I instead produces [4, 0], [8, 0], and [16, 0]. Under unconstrained bypass mixing, signal magnitude can grow exponentially even when no new information is added.
 
 The 0.8/0.2 mixing on the right changes [2, 0] into [1.6, 0.4], [1.36, 0.64], and [1.216, 0.784]. The values mix, but their sum remains 2 at every step. mHC constrains bypass mixing to have this kind of conservation property.
 
@@ -77,18 +75,18 @@ mHC targets a bypass mixing matrix with nonnegative entries and row and column s
 
 When a row sums to one, its output is a proportional mixture of the inputs. For example, 0.8×2 + 0.2×0 = 1.6. Because this is an average with nonnegative weights, the result lies between the input minimum, 0, and maximum, 2. When a column sums to one, the total scale with which one input is distributed across outputs is one. The sum of all outputs therefore equals the sum of all inputs.
 
-A product of these matrices has the same properties. That is why repeated mixing in the previous figure did not push values outside the initial range of [2, 0]. Preserving the sum does not preserve each stream's contents unchanged, however. The example also shows the two values moving closer together as mixing repeats.
+A product of these matrices has the same properties. That is why repeated mixing in the previous figure kept values within the initial range of [2, 0]. While the sum is preserved, repeated mixing gradually pulls the two stream values closer toward their average.
 
-[Section 4 of the mHC paper](https://arxiv.org/html/2512.24880v1#S4) uses the Sinkhorn-Knopp procedure, which repeatedly normalizes rows and columns of scores transformed to positive values. A finite number of iterations approximates the constraint, and the read and write coefficients use separate transformations. Not every connection matrix is made doubly stochastic.
+[Section 4 of the mHC paper](https://arxiv.org/html/2512.24880v1#S4) uses the Sinkhorn-Knopp procedure, which repeatedly normalizes rows and columns of a score matrix transformed to positive values. A finite number of iterations approximates the constraint; the doubly stochastic constraint applies only to bypass mixing <math><msub><mi>H</mi><mtext>res</mtext></msub></math>, while the read and write coefficients use separate transformations.
 
-This conservation property also concerns <strong>bypass mixing before adding the fresh F output</strong>. It does not mean that the magnitude of the entire representation, including F's write contribution, is fixed, or that all sources of training instability disappear.
+This conservation property applies to **bypass mixing before adding the fresh F output**. Once F's write contribution is added, the overall representation magnitude changes, and training stability must be considered alongside normalization and optimization settings.
 
 ## Representation capacity and execution cost
 
-HC creates room to maintain several representations on the residual path, while mHC constrains the mixing used to connect that path repeatedly. The aim is to use richer connections while reducing the risk of excessive amplification along the bypass.
+HC provides room to maintain multiple representations along the residual path, while mHC constrains repeated mixing along that path to curb excessive bypass amplification.
 
-Keeping F's width at d does not leave the total cost unchanged. Carrying, reading, and writing n representations increases activation storage and memory traffic. Producing connection coefficients and mixing streams adds computation as well. At the same token count and d, the residual representations themselves contain n times as many components, but total model memory or runtime does not automatically grow by that factor. Other costs, including attention's KV cache, MLP intermediates, and kernel organization, contribute too.
+Even though F's width remains d, storing, reading, and writing n representations increases activation storage and memory traffic, and generating connection coefficients and mixing streams adds computation. For the same token count and d, the residual representation holds n times as many components, while total model memory and runtime are determined jointly with attention's KV cache, MLP intermediates, and kernel organization.
 
-The quantities to check therefore include training stability, activation memory, and actual runtime as well as accuracy. The small numerical examples in this article explain the connections; they are not measurements of performance improvements.
+In practice, adoption should therefore be evaluated across training stability, activation memory, and runtime alongside accuracy.
 
-[The next article on Gated Residual](/en/posts/model-advanced-gated-residual/) also maintains multiple streams. It keeps the originals on the bypass, however, and applies gates to individual vector components during the read. We move from what is stored to how the stored representations are used.
+Next, [Gated Residual](/en/posts/model-advanced-gated-residual/) also maintains multiple streams, but leaves the bypass originals untouched and instead applies componentwise gates during the read.

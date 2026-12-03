@@ -6,7 +6,7 @@ description: "Connect the components from Embedding to the LM Head, review Atten
 date: 2026-09-10
 ---
 
-In [The Structure of an LLM: From the Embedding Layer to the LM Head](/en/posts/embedding-to-lm-head/), we placed decoder blocks between the Embedding layer and the LM Head and saw that each block has d-dimensional inputs and outputs. We then went inside the block to explore the residual stream, RMSNorm, Attention, MLP, RoPE, and MoE. In this article, **we will connect these components to review the flow through the whole model.** We will follow how vectors change along the way and where information from different tokens is combined.
+As token vectors leave the Embedding layer and travel through the residual stream, RMSNorm, Attention, RoPE, and MLP/MoE to reach the LM Head's logits, in what order and with what tensor shapes do these operations fit together? This chapter reconnects the components we have broken down since [From the Embedding Layer to the LM Head](/en/posts/embedding-to-lm-head/) into a single execution graph, pinpointing where cross-token dependencies arise and grounding them in the scale of modern models.
 
 ## From the whole model to a decoder block
 
@@ -54,4 +54,6 @@ Before Core Attention, RMSNorm and the Q, K, and V projections compute separatel
 
 The stages after Core Attention do not combine results from different token positions either. Concat and the output projection combine **head results for the same token**, and MoE’s Combine combines **expert results for the same token**. Residual addition also adds vectors at the same position. At the end of the block, there is once again a d-dimensional vector for each token position.
 
-Across the model, the residual stream continues through the blocks, with transformation results from Attention and an MLP or MoE added along the way. Within this flow, Core Attention combines information across tokens, while the other operations process vectors at each position. In the hardware series, we will revisit this flow to explore how each computation can be divided for parallel execution and where data is read and written.
+Production models build on this basic decoder block to adapt to memory and context-length constraints. For example, our reference dense model **Qwen3.5-9B** (`d = 4,096`, 32 layers, vocabulary `248,320`) interleaves 24 Gated DeltaNet layers and 8 Full Attention layers (GQA `h_q = 16, h_kv = 4, d_h = 256`) in a 3:1 ratio to reduce **KV cache** pressure over long contexts (256K). Our reference MoE model **Inkling 2 Mini** (`d = 2,304`, 24 physical layers / 48 effective layers with layer looping) activates Top-8 out of 128 experts per layer, computing only 3.4B parameters per token (5.4B effective with looping) out of 26.4B total.
+
+Summarizing the full model, the residual stream runs continuously through the blocks, accumulating updates from Core Attention (which combines information across tokens) and the MLP or MoE (which transforms each token's representation independently). In the upcoming hardware series, we analyze how this computation graph executes under the compute units, HBM memory bandwidth, and interconnect constraints of real GPUs—such as the **NVIDIA H200 SXM**—and where bottlenecks emerge.

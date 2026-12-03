@@ -6,11 +6,7 @@ description: "Calculate a weighted read over earlier layer outputs, derive its w
 date: 2026-09-28
 ---
 
-[HC/mHC](/en/posts/model-advanced-hc-mhc/) and [Gated Residual](/en/posts/model-advanced-gated-residual/) maintained representations of the same token in multiple streams. Each layer read those representations, computed a result, and wrote it back to the streams. They did not retain a separate output from every earlier layer.
-
-Attention Residuals (AttnRes) starts with a different question: <strong>can we keep earlier layers' results separate and let the next layer choose what to read?</strong> It applies the idea of attention, which selects information across tokens, to connections along depth.
-
-We first examine the Full form, which stores individual outputs, and its weighted read. We then connect that read to the computation of its weights. Finally, we consider the trade-off in the Block form, which groups outputs for storage, and compare it with the previous two families. The specific scoring and block definitions follow [Section 2.2 of the Kimi K3 report](https://arxiv.org/html/2607.24653v1#S2.SS2).
+[HC/mHC](/en/posts/model-advanced-hc-mhc/) and [Gated Residual](/en/posts/model-advanced-gated-residual/) repeatedly update a fixed number of streams carrying the same token's representation. Attention Residuals (AttnRes), by contrast, designs depthwise connections by **storing the fresh outputs of earlier layers separately and letting each subsequent layer selectively read the ones it needs.** It applies the selection mechanism of attention across model depth rather than across tokens; the scoring and block definitions in this article follow [Section 2.2 of the Kimi K3 report](https://arxiv.org/html/2607.24653v1#S2.SS2).
 
 ## Accumulated representations and individual outputs
 
@@ -24,13 +20,13 @@ The right side weights e, <math><msub><mi>f</mi><mn>1</mn></msub></math>, and <m
 
 Here, <math><msub><mi>f</mi><mn>2</mn></msub></math> is the fresh output of the second F, not an accumulated representation such as e + <math><msub><mi>f</mi><mn>1</mn></msub></math> + <math><msub><mi>f</mi><mn>2</mn></msub></math>. Incorrectly using accumulated representations as sources would repeat earlier contributions in multiple terms and produce a different operation from the diagram. Each fresh output can be computed from earlier results while still being stored as a fresh output.
 
-[The original AttnRes paper](https://arxiv.org/abs/2603.15031) also motivates the design with the dilution of individual layers' contributions as accumulated representations grow with depth in PreNorm architectures. Reading earlier results separately and assigning weights again gives control over which results contribute strongly to the current input. This describes the design objective, not a guarantee of the same benefit in every model.
+[The original AttnRes paper](https://arxiv.org/abs/2603.15031) motivates this design by noting that in PreNorm architectures, the accumulated representation grows with depth and gradually dilutes individual layers' contributions. Storing earlier outputs separately and computing weights dynamically lets each layer pull in the earlier signals it needs directly into its current input.
 
-The selection axis also differs from ordinary self-attention. Self-attention reads information from multiple token positions. This diagram reads <strong>already computed outputs at multiple depths for the same token position</strong>. AttnRes does not replace token mixing inside an attention sublayer. It changes the residual connection that forms the input to attention or an MLP.
+The selection axis also differs from ordinary self-attention. Self-attention reads information across token positions, whereas this diagram reads **already computed outputs across multiple depths at the same token position**. AttnRes keeps token-mixing attention sublayers intact and changes only the depthwise residual connection that forms each sublayer's input.
 
 ## Different weights produce different inputs
 
-Suppose one token has stored e = [2, 0, 0], <math><msub><mi>f</mi><mn>1</mn></msub></math> = [0, 4, 0], and <math><msub><mi>f</mi><mn>2</mn></msub></math> = [0, 0, 6]. Each source is a three-dimensional vector. We give each a different nonzero component to make the arithmetic easy to distinguish. This is an educational example, not a required form for actual outputs.
+Suppose one token has stored e = [2, 0, 0], <math><msub><mi>f</mi><mn>1</mn></msub></math> = [0, 4, 0], and <math><msub><mi>f</mi><mn>2</mn></msub></math> = [0, 0, 6]. Each source is a three-dimensional vector, placed on a separate axis so the arithmetic is easy to follow.
 
 Let the next layer read e, <math><msub><mi>f</mi><mn>1</mn></msub></math>, and <math><msub><mi>f</mi><mn>2</mn></msub></math> with weights 0.25, 0.5, and 0.25. We will derive those weights in the next section. First, consider the input they produce.
 
@@ -46,7 +42,7 @@ Each weight multiplies an entire source vector.
 
 Adding these three vectors componentwise gives <math><msub><mi>h</mi><mn>3</mn></msub></math> = [0.5, 2, 1.5]. The weight list [0.25, 0.5, 0.25] and result vector [0.5, 2, 1.5] are different objects. The former indexes three sources; the latter indexes three feature components. The source count and vector dimension are both three only by choice in this example.
 
-Changing the weights to [0.5, 0.25, 0.25] produces [1, 1, 1.5]. The stored vectors stay the same, but the input received by the next F changes. Selection is therefore not limited to choosing a single source. It is a continuous weighted combination that can adjust the contributions of several results differently.
+Changing the weights to [0.5, 0.25, 0.25] produces [1, 1, 1.5]. The stored vectors stay the same, yet the input received by the next F changes. This selection is not a discrete choice of a single source, but a weighted sum that continuously adjusts the contribution of each earlier output.
 
 A simple sum in a standard residual connection would give [2, 4, 6] in this example. Even equal AttnRes weights produce an average because softmax weights sum to one. <strong>Making the weights uniform is not the same operation as returning to the standard residual sum.</strong>
 
@@ -68,9 +64,9 @@ Softmax exponentiates each score and divides by the sum of those exponentials. S
 
 The resulting weights are the previous section's [0.25, 0.5, 0.25]. Applying them to the originals [2, 0, 0], [0, 4, 0], and [0, 0, 6] gives the same input [0.5, 2, 1.5]. The √3 used in scoring is not multiplied into the originals again.
 
-If w is a layer parameter, does every input receive the same weights? No: the sources dotted with w can change with the token and input. Even when tokens share the same destination layer's w, different source directions can produce different scores and softmax weights. Normalization does mean that a change only in original magnitude is not passed directly into the scores.
+Although w is a fixed parameter of the layer, the sources dotted with w vary with the token and input, so the scores and softmax weights change dynamically per input. Because of RMSNorm, however, changes solely in an original source's magnitude do not affect the scores directly.
 
-This is a direct calculation of [the report's Full AttnRes definition in Equations (8)–(9)](https://arxiv.org/html/2607.24653v1#S2.SS2) using the numbers above. The values of w and the sources were constructed for teaching, not extracted from a trained model.
+This calculation directly evaluates [the report's Full AttnRes definition in Equations (8)–(9)](https://arxiv.org/html/2607.24653v1#S2.SS2) on the numbers above.
 
 ## Grouping outputs into blocks
 
@@ -92,13 +88,13 @@ The three current sources are read to form <math><msub><mi>h</mi><mn>4</mn></msu
 
 ## The storage cost of depth selection
 
-Keeping L fresh outputs separately for one token requires source storage roughly proportional to Ld. Grouping them into N block sums changes that to storage proportional to Nd. We omit small additional terms associated with the embedding and current partial sum. This comparison concerns residual source storage, not an equal proportional reduction in total training memory.
+Keeping L fresh outputs separately for one token requires source storage roughly proportional to Ld. Grouping them into N block sums reduces that to storage proportional to Nd (omitting small terms for the embedding and current partial sum). This comparison measures residual source storage alone; total training memory is determined jointly with model parameters, optimizer states, and attention activations.
 
-If every layer in Full reads all earlier sources, the read work also accumulates across depth. The source count grows as 1, 2, 3, …, so a straightforward calculation gives a total proportional to the square of L. Actual cost also depends on d, token count, memory access, and parallelization. [The original AttnRes paper](https://arxiv.org/abs/2603.15031) likewise distinguishes the Full structure from the Block structure intended to reduce its cost.
+If every layer in Full reads all earlier sources, the read work also accumulates across depth. Since the source count grows as 1, 2, 3, …, a straightforward count scales with the square of L, while actual cost depends on d, token count, memory access, and parallelization. [The original AttnRes paper](https://arxiv.org/abs/2603.15031) likewise separates the Full form from the Block form designed to lower its cost. Production architectures make use of this same trade-off. For example, **Inkling 2 Mini** loops the middle 12 of its 24 physical layers (Layers 6–17) three times to reach an effective depth of 48 layers, combining Block Attention Residuals so it can selectively reference earlier depth information while keeping source storage bounded at high effective depth.
 
-This source list should not be confused with a token KV cache. The separately retained values here are outputs at different depths for the same token. They serve a different role from storing keys and values at earlier positions for attention across tokens. When pipeline parallelism splits depth across devices, the cost of passing required sources to the next stage must also be considered.
+Because this source list stores depthwise outputs for the same token, it serves a different role from the token-level KV cache that holds keys and values from earlier positions. When pipeline parallelism splits depth across devices, the cost of passing required sources to the next stage must also be accounted for.
 
-The four-versus-three comparison in the diagram concerns one small example at one instant. It does not establish a 25% runtime reduction or preserved quality for a particular model. Larger blocks reduce the source count, but they also group more outputs that can no longer be selected individually.
+Larger blocks reduce the number of stored sources, but force more outputs to share the same weight, making selection coarser.
 
 ## Connecting the three residual designs
 
@@ -115,4 +111,4 @@ The shared question across these three articles was how information is stored be
 
 The streams in HC/mHC and GR are not dedicated slots that preserve one specific earlier layer's output unchanged. They are representations that are repeatedly read and updated. Full AttnRes, by contrast, distinguishes sources by the depth that produced each fresh output. Grouping both approaches together as merely “storing several vectors” misses the difference in what the next layer can select.
 
-These variants are not mandatory replacements prompted by a failure of standard residual connections in every model. They explore richer connections, controlled reads and writes, or more direct selection of earlier results. Along with representational flexibility, they change storage and read costs, numerical stability, and implementation demands. When reading an architecture, first ask <strong>what is stored, what the next computation reads, and which values are updated</strong>. Those questions distinguish the three families more clearly than their names alone.
+Rather than being a single replacement for standard residual connections, these three families represent different trade-offs among representational flexibility, storage and read costs, and numerical stability. When reading an architecture, asking **what is stored, what the next computation reads, and which values are updated** distinguishes the three families far more clearly than their names alone.

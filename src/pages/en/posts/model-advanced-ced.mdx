@@ -6,9 +6,9 @@ description: "Compare generation paths and the sources of global and local KV, t
 date: 2026-09-29
 ---
 
-In [YOCO](/en/posts/model-advanced-yoco/), the early layers produced shared KV for the later layers to read. This meant the later layers did not need to compute every past position to produce the first output. With this separation of roles in mind, we can now examine the Causal Encoder–Decoder (CED).
+In [YOCO](/en/posts/model-advanced-yoco/), because the later layers read shared KV produced by the early layers, they did not need to compute every past position to generate the first output. By contrast, [the Causal Encoder–Decoder (CED) in the DeepSeek-V4.1-Flash report](https://arxiv.org/html/2609.19969v1#S2.SS2) **combines global information produced by the encoder with per-layer local information produced by the decoder itself.**
 
-This article covers [CED in the DeepSeek-V4.1-Flash report](https://arxiv.org/html/2609.19969v1#S2.SS2). We will focus on how it <strong>uses global information produced by the encoder together with local information produced by the decoder itself</strong>. We first trace token generation and the sources of KV, then separate position selection from the attention computation and examine what layers reuse. Finally, we explain the prefill work that remains because the decoder has its own local state.
+When the decoder's own local state is combined with shared global KV, how do sparse position selection, cross-layer reuse modes, and the boundary of prefill skipping change? Starting from generation paths and KV sources, we trace through CSA2's reuse modes to the accuracy boundary of bounded replay.
 
 ## Comparing Generation Paths with a Traditional Encoder–Decoder
 
@@ -18,7 +18,7 @@ The names encoder and decoder alone do not determine the path of a new token. Th
 
 The encoder in a [T5-style encoder–decoder](https://jmlr.org/papers/v21/20-074.html) processes the entire source bidirectionally. For example, the representation of the first source token can use information from the last source token. The resulting source representations remain available throughout target generation.
 
-The decoder has two reading paths. Causal self-attention reads earlier target positions, while cross-attention reads source information produced by the encoder. Once a selected target token becomes the next input, it passes through the decoder. Generating each token does not inherently require the same source to pass through the encoder again.
+The decoder has two reading paths. Causal self-attention reads earlier target positions, while cross-attention reads source information produced by the encoder. Once a selected target token becomes the next input, it passes only through the decoder, and the fixed source representations are reused throughout generation.
 
 In CED, generated tokens follow the prompt. When a new token becomes the next input, it passes through the causal encoder, whose output then enters the decoder. The context produced by the encoder therefore grows as generation proceeds. This explains why the return arrows in the figure lead to different places.
 
@@ -34,7 +34,7 @@ The example on the left has three source positions and two target positions. Sou
 
 On the right, the encoder and decoder process the same token sequence. Encoder information used at p2 must be produced from inputs through p2. Feeding information from p3 into p2 would leak the future into next-token prediction. This produces a triangle that allows the current and earlier positions while blocking future positions.
 
-This figure shows <strong>the original position relationships allowed by causality</strong>. It is not the list of entries actually selected by sparse attention. A position inside the triangle is safe to read causally; that does not mean every such position is read.
+This figure shows **the maximum position relationships permitted by causality**. Actual sparse attention selects and reads only a subset of positions within this triangle.
 
 ## Shared Global KV and Per-Layer Local KV
 
@@ -48,13 +48,13 @@ Figure 3 separates shared storage from per-layer computation in the actual decod
 
 In contrast, Main Q and Local KV on the right are produced anew in every layer. Here, h is <strong>the hidden state entering the current layer</strong>, not the original input embedding. Even the same token has a different representation after passing through earlier layers. Each layer therefore produces a different Query for reading shared KV and different Local KV to retain for recent positions.
 
-For example, producing the second decoder layer’s local KV requires representations that have passed through the first layer. Having E ready does not mean the second layer’s local KV is ready. This distinction matters when we determine the scope of prefill computation in the final section.
+Because the second decoder layer's local KV requires representations that have passed through the first layer, it is not yet available when only E has been prepared. This dependency becomes the key criterion for determining the scope of prefill computation in the final section.
 
 ### What Does the Sequence Compression Rate Reduce?
 
-The sequence compression rate m in Figure 3 describes <strong>how much the number of global main KV entries is reduced relative to the original number of token positions</strong>. With m=2 in CSA2, information from two positions is combined into one entry. In a teaching example containing only complete groups, 8 positions become 8 ÷ 2 = 4 entries. With m=1, 8 positions retain 8 entries. The input sentence itself is not shortened.
+The sequence compression rate m in Figure 3 describes **how much the number of global main KV entries is reduced relative to the original number of token positions**. With m=2 in CSA2, information from two positions is combined into one entry. Counting only complete groups, 8 positions become 8 ÷ 2 = 4 entries, while m=1 retains 8 entries for 8 positions. Rather than shortening the input token sequence, this compresses only the number of KV entries stored in the cache.
 
-The [actual configuration](https://arxiv.org/html/2609.19969v1#S4.SS2.SSS1) uses m=2 for CSA2 in the encoder and m=1 in the decoder. The decoder figures in this article therefore show six global entries for the six positions p0 through p5. The decoder does not simply receive the encoder’s internal compressed cache. Its starting point is E.
+The [actual configuration](https://arxiv.org/html/2609.19969v1#S4.SS2.SSS1) uses m=2 for CSA2 in the encoder and m=1 in the decoder. The decoder figures in this article therefore show six global entries for the six positions p0 through p5. The decoder takes the encoder's final hidden state E as its starting point rather than the encoder's internal compressed cache.
 
 It helps to distinguish storage reductions by the axis they act on. Sequence compression reduces <strong>the number of entries</strong>; quantization such as FP4 reduces <strong>the number of bits used to store numbers within each entry</strong>. Cross-layer sharing reduces <strong>the number of layers that store separate copies of the same set of entries</strong>.
 
@@ -64,11 +64,11 @@ Figure 4 uses a small example: current position p5, Top-2 selection, and a local
 
 <a href="/images/model-advanced-ced/en/05-select-and-attend.png?v=369826a0e9c1" id="figure-4"><picture><source width="720" height="3326" media="(max-width: 600px)" srcSet="/images/model-advanced-ced/en/05-select-and-attend-mobile.png?v=a549299b0d2e" /><img width="2400" height="2706" src="/images/model-advanced-ced/en/05-select-and-attend.png?v=369826a0e9c1" alt="The indexer selects p0 and p3. Their global KV is concatenated with local KV for p4 and p5, and attention is computed using a separate Main Q." loading="lazy" /></picture></a>
 
-On the left, Indexer Q is produced from the current layer’s h, while Indexer K is produced from global main KV. Suppose the indexer selects [p0, p3]. This list contains the indices of positions to read. It is not yet an attention output combining the Values at those two positions.
+On the left, Indexer Q is produced from the current layer's h, while Indexer K is produced from global main KV. Suppose the indexer selects [p0, p3]. This step determines only the position indices to read; the actual weighted Value sum happens in the next step.
 
-Selection uses those indices to fetch the p0 and p3 entries from global main KV. On the right, these are concatenated with local KV for the recent positions p4 and p5. Main Q computes attention scores for these four entries and combines their Values using the resulting weights. <strong>Global KV contains values that are actually read; it is not merely information for selection.</strong> Indexer Q and Main Q have different roles and projections even though they originate from the same h.
+Selection uses those indices to fetch the p0 and p3 entries from global main KV. On the right, these are concatenated with local KV for the recent positions p4 and p5. Main Q computes attention scores for these four entries and combines their Values using the resulting weights. **Global KV contains values that are actually read, not merely information for selection.** Indexer Q and Main Q have different roles and projections even though they originate from the same h.
 
-The figure chooses non-overlapping global and local positions. This is an illustrative example, not a rule that global KV covers only older positions. Even if the same position appears in both, its KV comes from separate paths. Global KV is produced from E, while local KV is produced from h in that decoder layer.
+Although the figure depicts non-overlapping global and local positions for clarity, the same position can appear in both in practice. Even then, the two come from separate paths: global KV is produced from E, while local KV is produced from h in that decoder layer.
 
 [Figure 4 in the paper](https://arxiv.org/html/2609.19969v1#S2.F4) likewise concatenates selected main KV with SWA KV before feeding them into Core Attention. The actual model uses Top-512 selection and an SWA window of 128. Top-2 and window 2 make the computational relationships easier to follow here.
 
@@ -78,17 +78,17 @@ KV values and the list of positions to read are different objects. Layers can sh
 
 <a href="/images/model-advanced-ced/en/06-csa2-modes.png?v=bd35b931e28b" id="figure-5"><picture><source width="720" height="4956" media="(max-width: 600px)" srcSet="/images/model-advanced-ced/en/06-csa2-modes-mobile.png?v=ebdea5c991b0" /><img width="2400" height="2088" src="/images/model-advanced-ced/en/06-csa2-modes.png?v=bd35b931e28b" alt="Full produces KV and a selection list. Reindex shares KV and selects again. Reuse shares KV and the latest list. Every mode computes attention with its own Main Q and Local KV." loading="lazy" /></picture></a>
 
-[CSA2 modes](https://arxiv.org/html/2609.19969v1#S2.SS3.SSS1) are assigned to layers in advance. There is no router choosing among the three modes each time a token arrives.
+[CSA2 modes](https://arxiv.org/html/2609.19969v1#S2.SS3.SSS1) are statically assigned per layer in advance rather than dynamically routed.
 
-- <strong>Full</strong> produces global main KV and indexer K, then computes a new selection list with its own Indexer Q.
-- <strong>Reindex</strong> reads KV from the preceding Full layer but selects positions again with its own Indexer Q.
-- <strong>Reuse</strong> reuses both KV and the selection list from the most recent Full or Reindex layer. It skips Indexer Q, score, and Top-K computation.
+- **Full** produces global main KV and indexer K, then computes a new selection list with its own Indexer Q.
+- **Reindex** reads KV from the preceding Full layer, then selects positions again with its own Indexer Q.
+- **Reuse** reuses both KV and the selection list from the most recent Full or Reindex layer, skipping Indexer Q, scoring, and Top-K computation.
 
-In the figure, Full selects p0 and p3, while Reindex selects p1 and p3. The subsequent Reuse layer reads p1 and p3 unchanged. However, <strong>sharing the same list does not mean copying the attention output.</strong> Every mode recomputes attention with that layer’s own Main Q and Local KV.
+In the figure, Full selects p0 and p3, while Reindex selects p1 and p3. The subsequent Reuse layer reads p1 and p3 directly. **Even when sharing the same list, however, every mode recomputes attention using that layer's own Main Q and Local KV.**
 
-Reindex also has a restricted search range. The [Hierarchical Sparse Indexer](https://arxiv.org/html/2609.19969v1#S2.SS3.SSS2) makes later Reindex layers choose within a shared candidate pool produced by the first Full layer. <strong>The candidate pool is a broader search set than the final Top-K list.</strong> Reindex is not simply reordering the two positions ultimately chosen by the previous layer, so it can select p1 instead of p0 as shown in the figure.
+Reindex also has a restricted search range. The [Hierarchical Sparse Indexer](https://arxiv.org/html/2609.19969v1#S2.SS3.SSS2) lets later Reindex layers reselect within a shared candidate pool produced by the first Full layer. **Because the candidate pool is broader than the final Top-K list**, Reindex can select candidates outside the two positions chosen by the earlier layer (such as p1 in the example).
 
-The actual 20-layer decoder begins with [Full + 3 Reuse layers], followed by four repetitions of [Reindex + 3 Reuse layers]. This totals 1 Full layer, 4 Reindex layers, and 15 Reuse layers. Figure 5 compares the three modes; it does not imply that the three modes repeatedly occur in consecutive order.
+The actual 20-layer decoder begins with [Full + 3 Reuse layers], followed by four repetitions of [Reindex + 3 Reuse layers], totaling 1 Full layer, 4 Reindex layers, and 15 Reuse layers. Figure 5 compares the behavior of the three modes side by side, while the actual layout follows this fixed pattern.
 
 In this design, sharing KV reduces storage, while sharing selection lists reduces indexer computation. Reindex preserves the opportunity to change which positions are read without creating another KV store. Main attention and per-layer local computation continue to run.
 
@@ -100,7 +100,7 @@ Figure 6 again uses six prompt positions, p0 through p5. The teaching example ha
 
 On the YOCO side, once the early layers have prepared global KV, only p5 needs to pass through the two cross-decoder layers to select the first generated token. In CED, the source of global KV is also in the early layers, but the decoder additionally needs its own local KV. The figure feeds recent positions p4 and p5 through the decoder again to prepare this state.
 
-There is an accuracy boundary here. <strong>Bounded replay of only a recent segment does not reconstruct a state mathematically identical to a full decoder execution.</strong> [Section 3.2.2 of the report](https://arxiv.org/html/2609.19969v1#S3.SS2.SSS2) constructs an approximate state by truncating SWA references outside the replay segment.
+There is an accuracy boundary here. **Bounded replay over only a recent segment does not reconstruct the exact state of a full decoder execution; instead, it truncates SWA references outside the replay segment to form an approximate state** ([Section 3.2.2 of the report](https://arxiv.org/html/2609.19969v1#S3.SS2.SSS2)).
 
 Why does computing exactly one window’s worth of positions not automatically make this exact? Consider an illustrative layer that reads the two most recent positions. The representation at p4 read by the second layer at p5 may have been influenced by p3 in the first layer. If replay starts at p4 and blocks earlier local references, the representation at p4 may already differ from a full execution. Dependencies accumulate across layers.
 

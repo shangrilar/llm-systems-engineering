@@ -8,9 +8,9 @@ date: 2026-09-25
 
 import RLFigure from '../../../components/RLFigure.astro';
 
-In the [previous article](/en/posts/rl-token-actions/), we followed how an LLM chooses tokens one at a time to produce a response and receives a reward for the completed response. Now suppose a correct response has received a score of +1. This number alone does not tell us which model weights to change or in which direction. We need to connect the evaluation result to the model’s computation.
+Even when a correct response receives a reward of +1, that scalar alone does not determine which model weights to change or in which direction. The evaluation result must be connected to the model’s differentiable computation graph.
 
-First, we recompute the current probabilities of the recorded tokens and use the reward to calculate **an advantage that indicates how much more we should favor this choice**. After understanding the basic path that connects these two values in a loss, we will add probability ratios and clipping for training on the same data again. Finally, we will distinguish the role of a reference policy in keeping the model from moving too far from its starting point.
+This connection happens where two inputs meet in the loss function. On the model side, we recompute the current probabilities of the recorded tokens; on the evaluation side, we derive from the reward **an advantage that indicates how much more to favor each choice**. On top of this basic path, we add probability ratios and clipping to reuse data across updates, and KL regularization against a reference policy to prevent excessive drift from the starting policy.
 
 ## Recomputing the Probability of an Already Selected Token
 
@@ -26,7 +26,7 @@ At each prediction position, the Transformer computes a context representation h
 
 During generation, tokens must be sampled in sequence. During training, the recorded sequence is already available, so these positions can be evaluated together with a causal attention mask. The position predicting b cannot see b or the later d. The training forward pass retains the computation needed for backpropagation; it does not differentiate through the earlier sampling decision.
 
-For example, if the selected token’s current probability is 0.5, its natural logarithm is approximately −0.693. At a probability of 0.6, the log-probability is approximately −0.511. As the probability increases, the log-probability increases too. The log-probability itself is neither correctness nor a reward. It is a result of the model’s computation whose change with respect to the weights can be differentiated.
+For example, if the selected token’s current probability is 0.5, its natural logarithm is approximately −0.693; at 0.6, it is approximately −0.511. Log-probability increases monotonically with probability, providing a model-side quantity that can be differentiated with respect to the weights.
 
 ## Computing an Advantage from Rewards and a Baseline
 
@@ -43,7 +43,7 @@ advantage = observed return − baseline
 
 The baseline can come from a critic that predicts the expected reward from the current context, or from the scores of several responses generated for the same question. The former is commonly used in PPO, while the latter is the central idea of GRPO. We will cover the detailed calculations in the next article. The key point at this stage is that rewards and advantages are different values.
 
-Assigning an advantage to a token position does not mean that we have precisely identified that token’s causal contribution. We have estimated a signal for learning from the observed outcome and a baseline. [RLHF Book — Policy Gradient Algorithms](https://rlhfbook.com/c/06-policy-gradients#policy-gradient-algorithms)
+An advantage assigned to a token position is not a measure of that token’s exact causal contribution; it is a learning signal estimated from the observed outcome and a baseline. [RLHF Book — Policy Gradient Algorithms](https://rlhfbook.com/c/06-policy-gradients#policy-gradient-algorithms)
 
 ## Expressing the Direction of Probability Changes as a Loss
 
@@ -53,19 +53,19 @@ Let Aₜ denote the advantage at token position t and L the loss for this choice
 
 The learner changes the weights in the direction that makes L smaller. If Aₜ is positive, L becomes smaller as the log-probability increases. The signal therefore points toward increasing the probability of the selected token. If Aₜ is negative, the direction is reversed: it points toward decreasing that probability.
 
-Let us calculate the case where Aₜ = +0.6. At a probability of 0.5, L is approximately 0.416; at a probability of 0.6, it is approximately 0.306. The loss is smaller when the probability of the good choice is higher. The name “loss” means that it is **an optimization criterion that indicates which changes to the weights are preferred**. Not every loss can be interpreted as a count of incorrect answers, nor must it always be positive.
+When Aₜ = +0.6, L is approximately 0.416 at probability 0.5 and approximately 0.306 at probability 0.6: the loss decreases as the probability of a favorable choice increases. Here, loss is **an optimization criterion that defines which weight changes are preferred**, so it can also take negative values.
 
-The reason for using log-probabilities is not simply to make the numbers smaller. Differentiating the expected reward of experience generated by a policy gives an expression involving log-probability gradients weighted by rewards or advantages. This formula provides a path for computing that gradient through automatic differentiation. [PPO §2.1](https://arxiv.org/pdf/1707.06347)
+We use log-probabilities so that automatic differentiation can compute the gradient of the policy’s expected reward. Differentiating the expected reward of experience generated by a policy yields an expression of log-probability gradients weighted by rewards or advantages, and the loss above provides that exact gradient path. [PPO §2.1](https://arxiv.org/pdf/1707.06347)
 
 <RLFigure id="rl-02/01-advantage-meets-logprob" alt="A return of 1 obtained from rewards minus a baseline of 0.4 gives an advantage of +0.6. The recorded context and selected token are fed into the current model to compute the log-probability. The fixed advantage and log-probability are used to compute a loss and backpropagate to the model parameters." />
 
 Figure 2 follows u, the first token in Figure 1. **If we temporarily write the log-probability as z**, then with A₁ = +0.6 the loss is L₁ = −0.6z. Increasing z by 0.01 decreases the loss by 0.006. The slope of the loss with respect to z is therefore −0.6. This is the calculation shown in the first backpropagation block.
 
-Here, −0.6 is **the derivative with respect to the log-probability z**. The derivative with respect to the probability p itself is −0.6/p, which equals −1.2 at p = 0.5. Gradients with respect to model weights are not copies of these values: they result from applying the chain rule through the computation of the log-probability. Backpropagation proceeds through softmax, the LM head, and the Transformer, and the optimizer updates the trainable weights. We do not overwrite an entry in a probability table: the next forward pass computes a new distribution from the updated weights.
+Here, −0.6 is **the derivative with respect to the log-probability z**. The derivative with respect to the probability p itself is −0.6/p, which equals −1.2 at p = 0.5. Gradients with respect to model weights propagate via the chain rule along the log-probability computation path. Backpropagation flows through softmax, the LM head, and the Transformer to update the trainable weights, and those updated weights produce a new probability distribution on the next forward pass.
 
-Aₜ is held fixed during this policy update. Even when a critic is trained, we do not let the policy loss arbitrarily increase Aₜ itself; the critic is trained separately using its prediction error.
+Aₜ is held constant during this policy update. Even when a critic is trained alongside the policy, its prediction error is trained via a separate value loss rather than adjusting Aₜ through the policy loss.
 
-Also, “the direction that increases the probability” describes the signal from this token’s term. In practice, losses from many tokens and responses are combined, and the same weights affect outputs in many contexts. We therefore cannot guarantee that every token with a positive advantage will have a higher probability after the overall update.
+Likewise, “the direction that increases the probability” refers to the gradient direction contributed by an individual token’s term. In actual updates, losses across many tokens and responses are summed and the same weights are shared across countless contexts, so the realized probability change of any single token is determined by the combined gradient of the entire batch.
 
 ## Probability Ratios When Reusing the Same Data
 
@@ -79,9 +79,9 @@ If the probability at generation time was 0.5 and the current probability is 0.6
 
 To explain the calculation, we will now use **an objective to maximize** instead of a loss to minimize. The loss used for training is the negative of this objective. PPO starts with a term that maximizes rₜAₜ, the probability ratio multiplied by the fixed advantage, and applies the clipping we will explain shortly. Simply multiplying the earlier −Aₜ log p formula by an additional rₜ would give a different derivative from the one used in PPO.
 
-Why does rₜAₜ also contain the same learning direction as the log-probability? With the denominator and Aₜ held fixed, the gradient of rₜAₜ is **rₜAₜ × the gradient of the current log-probability**. At the starting point where the current policy equals old and rₜ = 1, this connects to the basic policy gradient we saw earlier. However, rₜ being 1.2 does not mean that the actual probability or weight change is exactly 1.2 times as large. The model’s gradients, the learning rate, and other samples also affect the result.
+Why does rₜAₜ also contain the same learning direction as the log-probability? With the denominator and Aₜ held fixed, the gradient of rₜAₜ is **rₜAₜ × the gradient of the current log-probability**. At the starting point where the current policy equals old and rₜ = 1, this matches the basic policy gradient seen earlier. The actual weight change depends not only on rₜ, but also on the model gradients, the learning rate, and the summed contributions of other samples in the batch.
 
-Here, we have assumed that generation and training perform the same probability computation. We will separately examine in article 9 how engines or quantization can produce different computed probabilities even with the same weights.
+Here, we have assumed that generation and training perform identical probability computations. How different engines or quantization can produce mismatched probabilities even from the same weights is examined separately in [Why Generation and Training Probabilities Differ](/en/posts/rl-probability-mismatch/).
 
 ## Clipping Stops Pushing Choices That Have Changed Enough
 
@@ -110,7 +110,7 @@ If Aₜ = +1 but rₜ = 0.6, the probability of a good choice has fallen instead
 
 If Aₜ = −1 but rₜ = 1.4, the probability of a poor choice has risen instead. The original term is −1.4 and the clipped term is 1.2 × (−1) = −1.2, so J = min(−1.4, −1.2) = −1.4. The signal to lower the probability again is preserved here too. The role of `min` is to **remove the incentive to push further after sufficient movement in a favorable direction, while retaining the signal to reverse movement in an unfavorable direction**. [PPO §3](https://arxiv.org/pdf/1707.06347)
 
-**Clipping does not force the probability ratio itself to stay within 0.8–1.2.** It changes the shape of the loss. Other samples and auxiliary losses can move the weights, so the actual probability ratio can lie outside the interval. Also, generating fresh data online does not mean that every RL algorithm must use the same clipping. It is one representative way to manage the relationship between the data and the current policy.
+**Clipping is not a hard constraint on the realized probability ratio; it is a mechanism that cuts off the gradient on the loss surface.** Because other samples and auxiliary losses act simultaneously, the actual probability ratio can move outside the 0.8–1.2 interval. Other RL algorithms may choose different regularization mechanisms depending on how they reuse data.
 
 ## Separately Managing Deviation from a Reference Policy
 
@@ -122,10 +122,8 @@ The left side of Figure 4 illustrates the selected token u changing from a gener
 
 We can regularize the difference between the probability distributions produced by the current and reference policies in the same context by measuring their **KL divergence**. When it is added as a separate loss, we minimize the policy loss plus β × KL. β sets the relative weight between changing the policy according to rewards and staying close to the reference.
 
-Some training setups instead include the reference-policy KL as a penalty in the reward, allowing it to affect the advantages. We need to distinguish where it is added; not every setup adds it in both places at once. It is also possible to use a setup without a reference policy. [RLHF Book — Regularization](https://rlhfbook.com/c/15-regularization)
+Some training setups instead include the reference-policy KL as a reward penalty so that it feeds into the advantages. Depending on the objective, implementations place KL either in the loss term or in the reward penalty, or omit reference-policy regularization altogether. [RLHF Book — Regularization](https://rlhfbook.com/c/15-regularization)
 
 Old and reference may initially have the same weights. As training progresses, however, old can change as it generates new data, while the reference in this example remains in its initially chosen state. We also do not need to run the old model every time we compare against it. We can record the selected tokens’ generation-time log-probabilities in the data and reuse them.
 
-We can now see where the information originating from rewards leads. Rewards and a baseline produce advantages, while the current model’s probability computation provides a differentiable path from the loss to the weights. Probability ratios and clipping for data reuse, and KL for staying close to a reference policy, control different parts of this path.
-
-In the next article, we will look more closely at the baseline that we have so far treated as a single box. We will start with comparing responses to the same question, then introduce a critic that predicts expected future rewards from each context.
+In summary, rewards and a baseline produce advantages, while the current model’s probability computation provides a differentiable path from the loss to the weights. Probability ratios and clipping for data reuse, along with KL regularization for staying close to a reference policy, govern different parts of this path. Next, [Computing Advantages with Groups and Critics](/en/posts/rl-critic-and-groups/) examines the two main axes for computing the advantage baseline: comparing response groups for the same prompt and predicting future rewards with a critic.

@@ -6,15 +6,15 @@ description: "Trace selective SSM coefficients for retention, writing, and readi
 date: 2026-09-28
 ---
 
-[The SSM article](/en/posts/model-advanced-ssm-basics/) transformed the previous state, added the current input’s contribution, and read an output from the new state. Even with the same coefficients applied repeatedly, the result changed with the input. But there was no path that adjusted how information was written based on the input’s content.
+A [fixed-coefficient SSM](/en/posts/model-advanced-ssm-basics/) applies the same transition, write, and read coefficients to every token, preventing content-based selection such as recording critical tokens strongly or skipping irrelevant ones.
 
-Mamba <strong>also computes the coefficients for retention, writing, and reading from the current input</strong>. It adds input-dependent selection while retaining the basic state-carrying structure. We will examine this process using Mamba-1’s selective SSM, then compare it with GDN and KDA to distinguish their shared input dependence from their different update rules.
+**Mamba** is a **selective SSM that dynamically computes its retention, write, and read coefficients (Δ, B, C) from the current input**. Using Mamba-1 as the reference, this chapter explains how input-dependent coefficients steer state updates, how the block structure pairs with a hardware-aware parallel scan, and how Mamba's update rule differs from the delta corrections in GDN and KDA.
 
 ## Computing update coefficients from the input
 
-As we read a sequence, some inputs may call for retaining earlier information while writing little new content. Others may call for writing more or reading different state components. A fixed-coefficient SSM produces different results for different input values, but uses the same coefficients for retention, writing, and reading. <strong>Mamba lets the input’s content change this processing behavior too.</strong>
+While reading a sequence, some tokens call for preserving the prior state and letting the current input pass by, whereas others call for rapidly clearing old memory and writing new content. **Mamba implements this selection by recomputing retention, write, and read coefficients from input content at every step.**
 
-In Mamba’s selective SSM, the input has two roles. It supplies content to write into the state and <strong>produces coefficients that determine how the current input is incorporated</strong>. Figure 1 adds this connection from the input to the coefficient computation on the right.
+In a selective SSM, the input plays two roles: it provides the content u to write into the state and **generates the coefficients (Δ, B, C) governing how that input is incorporated**. The added input-to-coefficient path on the right of Figure 1 highlights this difference.
 
 <a href="/images/model-advanced-mamba-selective/en/01-why-selection.png?v=c05bc323aaed" id="figure-1"><picture><source width="720" height="2846" media="(max-width: 600px)" srcSet="/images/model-advanced-mamba-selective/en/01-why-selection-mobile.png?v=f28e7ac93f5b" /><img width="2400" height="2320" src="/images/model-advanced-mamba-selective/en/01-why-selection.png?v=c05bc323aaed" alt="A fixed SSM updates and reads state with coefficients fixed independently of the current input. Mamba also routes the input through learned weights to generate coefficients. Both share the input path and state-processing order; the input-to-coefficient connection differs." loading="lazy" /></picture></a>
 
@@ -26,7 +26,7 @@ In the previous article, <math><mover accent="true"><mi>A</mi><mo>¯</mo></mover
 
 ### A and Δ: How much of the previous state remains?
 
-A contains learned rates of change for the state components. In Mamba-1 these values are negative, so the previous state’s contribution decays. Δ is a positive value computed from the input that controls how far that change proceeds in the current step. Think of water cooling at a given rate: less cooling occurs over a short interval and more over a long one. <strong>A smaller Δ allows less decay and retains more of the previous state; a larger Δ allows more decay and retains less.</strong>
+A holds learned per-component rates of change, set negative in Mamba-1 so the previous state decays over time. Δ is a positive input-dependent step size: **a smaller Δ advances decay less and retains more of the previous state, whereas a larger Δ advances decay further and clears the previous state more rapidly.**
 
 Figure 2 follows just one state component in one channel. The previous state is 2 and A is ln(0.5) in both cases; only Δ changes. With Δ=1, half remains, giving 1. With Δ=2, a quarter remains, giving 0.5.
 
@@ -42,9 +42,9 @@ Although Δ scales the amount written, it cannot freely change the pattern of wr
 
 <a href="/images/model-advanced-mamba-selective/en/07-write-components.png?v=f26334e2d9f2" id="figure-3"><picture><source width="720" height="2300" media="(max-width: 600px)" srcSet="/images/model-advanced-mamba-selective/en/07-write-components-mobile.png?v=4e61113f67b9" /><img width="2400" height="1934" src="/images/model-advanced-mamba-selective/en/07-write-components.png?v=f26334e2d9f2" alt="Fixed B=[1,2] gives writes [1,2] and [2,4] for Δ=1 and 2. With Δ=1 fixed, input-dependent B=[1,0] or [0,1] changes the written state component." loading="lazy" /></picture></a>
 
-Computing B from the input can instead produce B=[1, 0] for one input, writing to the first component, and B=[0, 1] for another, writing to the second. Figure 3 uses illustrative values with the same channel input u=1 to isolate this distinction. The two inputs on the right have different full feature vectors, which are assumed to produce different B values.
+Computing B from the input, by contrast, can emit B=[1, 0] to write into the first component for one input and B=[0, 1] to write into the second for another. Figure 3 holds the single-channel input fixed at u=1 to show how different full input features produce different B values.
 
-<strong>Computing B directly changes both the amount written and the choice and relative weights of the state components.</strong> Changing Δ also changes how much of the previous state is retained. Adjusting B at the same Δ changes the new input’s write contribution without changing that retention.
+**Computing B directly from the input controls not only the write magnitude but also which state components are written and in what proportions.** Whereas Δ affects retention and writing simultaneously, B independently controls the write direction at a given Δ.
 
 ### C: What do we read from the updated state?
 
@@ -64,7 +64,7 @@ B and C come from projecting the input features with learned weights. With state
 
 Let us see how changing the coefficients changes the calculation. Both sides of Figure 5 start from [2, 1]. We assume different full input features produce different coefficients, while keeping the one channel’s scalar input u at 2 in both cases.
 
-The learned A is also the same on both sides. Set its components to ln(0.5) and ln(0.8). Exponentiating them gives 0.5 and 0.8, so Δ=1 yields the same retention coefficients as in the SSM article. These are illustrative coefficients and inputs chosen to make the arithmetic easy to follow.
+The learned A is fixed to ln(0.5) and ln(0.8) on both sides. Exponentiating yields 0.5 and 0.8, recovering the same retention coefficients as in the SSM chapter when Δ=1.
 
 <a href="/images/model-advanced-mamba-selective/en/03-selective-update.png?v=8919584f7e9c" id="figure-5"><picture><source width="720" height="3274" media="(max-width: 600px)" srcSet="/images/model-advanced-mamba-selective/en/03-selective-update-mobile.png?v=15214d9cba29" /><img width="2400" height="2666" src="/images/model-advanced-mamba-selective/en/03-selective-update.png?v=8919584f7e9c" alt="CaseA uses Delta1,B=[1,0.5],C=[1,1]: retained [1,0.8] plus write [2,1] gives [3,1.8], readout4.8. CaseB uses Delta2,B=[0.25,0.5],C=[1,0]: retained [0.5,0.64] plus write [1,2] gives [1.5,2.64], readout1.5." loading="lazy" /></picture></a>
 
@@ -72,7 +72,7 @@ On the left, Δ=1, B=[1, 0.5], and C=[1, 1]. <math><mover accent="true"><mi>A</m
 
 On the right, Δ=2, B=[0.25, 0.5], and C=[1, 0]. <math><mover accent="true"><mi>A</mi><mo>¯</mo></mover></math> becomes [0.5², 0.8²]=[0.25, 0.64]. The retained state is [0.5, 0.64]. <math><mover accent="true"><mi>B</mi><mo>¯</mo></mover></math> is 2×[0.25, 0.5]=[0.5, 1], so multiplying by input 2 writes [1, 2]. The new state is [1.5, 2.64].
 
-The final read changes too. C=[1, 0] on the right reads only the first component, producing 1.5. The second component, 2.64, has not disappeared. It does not contribute to this output, but remains in the state for the next input.
+The final read changes as well: C=[1, 0] on the right outputs only the first component, 1.5, while the second component, 2.64, remains in the state for subsequent steps.
 
 ## Expressing the update and read as equations
 
@@ -92,11 +92,11 @@ To make the connection more concrete, the [official Mamba-1 single-step implemen
 
 <math display="block"><mrow><msub><mover><mi>B</mi><mo>¯</mo></mover><mi>t</mi></msub><mo>=</mo><msub><mi>Δ</mi><mi>t</mi></msub><msub><mi>B</mi><mi>t</mi></msub></mrow></math>
 
-Constructing discrete-step coefficients this way is called discretization. The paper explains discretization starting from a continuous-time SSM; the equations above describe the official implementation path followed by our numerical examples. In particular, how <math><mover accent="true"><mi>B</mi><mo>¯</mo></mover></math> is constructed depends on the discretization choice, so these two equations are not universal definitions for every SSM.
+Constructing single-step discrete coefficients from continuous-time parameters in this way is called discretization, and the two equations above follow the official Mamba-1 implementation.
 
-The first equation confirms the retention behavior described earlier. Each component of A is negative, so reducing Δ moves ΔA closer to zero and exp(ΔA) closer to one. Multiplying the previous state by nearly one retains most of its value. For A=ln(0.5) in Figure 2, the multiplier is 0.5 at Δ=1 and 0.25 at Δ=2. The second equation shows that reducing Δ at fixed B also reduces the amount written from the input.
+In the first equation, negative A means smaller Δ moves ΔA toward 0 and exp(ΔA) → 1, retaining more of the previous state (for A=ln(0.5), the multiplier is 0.5 at Δ=1 and 0.25 at Δ=2). In the second equation, smaller Δ at fixed B likewise shrinks the write contribution. Because Δ is the update interval in a continuous-time SSM, it enters both state decay and input accumulation, while input-dependent B further controls the relative proportions across state components.
 
-In a continuous-time SSM, Δ is the interval over which one update proceeds. Both the old state’s evolution and the accumulation of input occur during that interval, so it enters both update coefficients. A design could instead generate the effective write coefficients directly from the input and control retention and writing separately. Mamba-1 uses Δ in both paths, while input-dependent B provides additional control over the components and proportions written.
+Because <math><msub><mover><mi>A</mi><mo>¯</mo></mover><mi>t</mi></msub></math> and <math><msub><mover><mi>B</mi><mo>¯</mo></mover><mi>t</mi></msub></math> vary at every step, training can no longer parallelize via FFT convolution as in a fixed-coefficient SSM. Instead, Mamba exploits the associativity of linear recurrences through a **parallel scan**, fused inside GPU on-chip SRAM so expanded intermediate states are never materialized in HBM—a **hardware-aware parallel scan** kernel. This keeps throughput high during training and prefill by avoiding memory-bandwidth bottlenecks, while decode runs as an O(1) sequential update. [Mamba paper §3.3](https://arxiv.org/html/2312.00752v2#S3.SS3)
 
 ## Where the state computation sits in a Mamba block
 
@@ -108,15 +108,13 @@ The input vector passes through normalization and projection and splits into two
 
 The selective SSM updates and reads the state. The actual computation also includes D⊙u, a term adding the current input directly to the output. D is a learned per-channel weight.
 
-The other branch applies SiLU and multiplies the main branch’s result elementwise. This output gate adjusts an already computed output. <strong>It acts at a different point from Δ, which controls the state update.</strong> Because it uses SiLU, it cannot be interpreted as a retention rate always between 0 and 1. An output projection follows, and the result is added to the block’s residual input before reaching the next layer. [Mamba paper §3.4](https://arxiv.org/html/2312.00752v2#S3.SS4)
+The other branch applies SiLU and multiplies the main branch's output elementwise. Because this output gate modulates an already computed output, **it acts at a different point from Δ, which governs the state update.** An output projection and residual addition follow before passing to the next layer. [Mamba paper §3.4](https://arxiv.org/html/2312.00752v2#S3.SS4)
 
-Two kinds of state remain for the next token. The convolution needs recent input history. With width 4, it needs three past values alongside the next input.
-
-The SSM retains N state components per channel. If a layer has <math><msub><mi>d</mi><mtext>inner</mtext></msub></math> internal channels, its SSM state for one request contains <math><mrow><msub><mi>d</mi><mtext>inner</mtext></msub><mo>×</mo><mi>N</mi></mrow></math> components. Convolution history is separate. With model size and convolution width fixed, neither state grows continually with the number of generated tokens. This differs from attention’s addition of KV for each past token. [State allocation in the official implementation](https://github.com/state-spaces/mamba/blob/v2.2.2/mamba_ssm/modules/mamba_simple.py#L236-L247)
+Two kinds of state persist for the next token: a short buffer of three past inputs for a width-4 convolution, and an SSM state of <math><mrow><msub><mi>d</mi><mtext>inner</mtext></msub><mo>×</mo><mi>N</mi></mrow></math> components per layer for internal channels <math><msub><mi>d</mi><mtext>inner</mtext></msub></math> and state dimension N. Both stay fixed in size regardless of generated token count, fundamentally contrasting with attention's growing per-token KV cache. [State allocation in the official implementation](https://github.com/state-spaces/mamba/blob/v2.2.2/mamba_ssm/modules/mamba_simple.py#L236-L247)
 
 ## Comparing Mamba with delta corrections in GDN and KDA
 
-Mamba, GDN, and KDA all carry a fixed-size state and compute values from the current input to control it. Saying that they “adjust memory based on the input” is therefore insufficient to distinguish them. We need to compare <strong>how they construct the contribution added to the retained state</strong>.
+Mamba, GDN, and KDA all maintain a fixed-size state and compute update controls from the current input. The defining difference between them is **how they construct the contribution added to the retained state**.
 
 GDN and KDA read the retained state with the current Key, then subtract that readout from the current Value. To revise what is associated with this Key, they first check what is already associated with it. Mamba computes a contribution from the current input and adds it to the state without this Key lookup and difference calculation.
 
@@ -125,4 +123,4 @@ GDN and KDA read the retained state with the current Key, then subtract that rea
 On the left, the correction depends on both the new Value and the existing state’s readout. Even with the same Key and Value, the needed correction varies with what is already remembered. If the readout already equals the new Value, the difference is zero, leaving no delta correction to add. [Gated DeltaNet paper §2–3](https://arxiv.org/html/2412.06464v1#S2), [Kimi Linear paper §3](https://arxiv.org/html/2510.26692v1#S3)
 
 
-On the right, Mamba computes its write contribution from the current SSM input and the input-derived <math><mover accent="true"><mi>B</mi><mo>¯</mo></mover></math>. Identical SSM input features give the same write contribution; a different previous state changes the past contribution produced by <math><mover accent="true"><mi>A</mi><mo>¯</mo></mover></math>. Both approaches subsequently read an output from the updated state.
+On the right, Mamba computes its write contribution solely from the current SSM input and the input-derived <math><mover accent="true"><mi>B</mi><mo>¯</mo></mover></math>: identical input features produce the same write term, and differences in the prior state appear only through the <math><mover accent="true"><mi>A</mi><mo>¯</mo></mover></math>-transformed term. Both families process long contexts at linear cost with fixed-size state, yet KV attention remains stronger at exact direct retrieval of distant tokens. The next chapter examines **hybrid architectures that combine state-based layers and attention layers within a single model**.

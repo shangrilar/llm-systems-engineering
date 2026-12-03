@@ -6,7 +6,7 @@ description: "Explore how RoPE rotates the components of Q and K by token positi
 date: 2026-09-10
 ---
 
-In the previous article, we explored how Core Attention computes scores between tokens using Q and K, then gathers V using weights derived from those scores. In this article, we will examine **RoPE (Rotary Position Embedding), which incorporates token positions into this computation**. It rotates the components of Q and K according to their positions, so that position differences are reflected when the two vectors are compared.
+The dot product `QKᵀ` inside Core Attention carries no inherent notion of token order or distance: shuffling the input tokens still yields the exact same dot product for any given Q–K pair. **RoPE** (Rotary Position Embedding) rotates each token's Q and K according to its position so that **relative position** enters their dot product naturally.
 
 ## How is position reflected in the computations so far?
 
@@ -16,15 +16,15 @@ In the decoder block we have explored so far, RMSNorm, MLP, and residual additio
 
 The dot product of Q and K multiplies corresponding components of the two vectors and adds the products. **The dot-product calculation itself has no term that directly specifies where the two tokens are or how many positions apart they are.** If the same Q and K are used unchanged, their dot product is the same wherever they are placed.
 
-The causal mask defines which positions can be attended to based on their order. In Figure 1, token 3 can attend to both tokens 1 and 2, but token 1 is two positions earlier and token 2 is one position earlier. The mask allows both positions; **it does not directly encode position differences in the scores.** RoPE is a way to incorporate these differences into the comparison of Q and K.
+The causal mask defines which positions can be attended to based on their order. In Figure 1, token 3 can attend to both tokens 1 and 2, but token 1 is two positions earlier and token 2 is one position earlier. The mask only determines whether a position is allowed (0 or −∞); it does not encode the distance between allowed tokens in the scores. RoPE injects this position difference directly into the comparison of Q and K.
 
 ## RoPE is applied to Q and K
 
-RoPE is applied **before Q and K produced by the projections are multiplied**. As in the previous article, we will use an MHA configuration with T = 3 tokens, model dimension d = 8, and h = 2 heads. Each head has dimension dh = 4, and its Q, K, and V each have shape 3 × 4. Figure 2 focuses on Head 1.
+RoPE is applied **before Q and K produced by the projections are multiplied**. In the earlier MHA configuration (T = 3 tokens, model dimension d = 8, h = 2 heads, dh = 4), each head's Q, K, and V have shape 3 × 4. Figure 2 zooms in on Head 1.
 
 [![Apply RoPE to Head 1's Q and K according to token positions 0, 1, and 2. Q and K retain their 3 × 4 shape, while V passes unchanged to Core Attention. The results from all heads are then concatenated and passed to the output projection.](/images/rope/en/02-rope-location.png)](/images/rope/en/02-rope-location.png)
 
-We will count positions from zero: token 1 is at position 0, token 2 at position 1, and token 3 at position 2. Let Q′ and K′ denote the results of transforming each token's Q and K according to its own position. **RoPE preserves the vector dimension dh, and it is not applied to V.** Core Attention then computes scores using Q′ and K′ and gathers V using weights derived from those scores.
+Counting positions from zero, token 1 is at position 0, token 2 at position 1, and token 3 at position 2. Letting Q′ and K′ denote the results of transforming each token's Q and K according to its position, **RoPE preserves the vector dimension dh and is not applied to V.** Position-dependent distance information is needed only when computing Attention weights via the Q–K dot product; rotating the Value vectors—which hold the actual content to be gathered—would distort the representations themselves based on absolute position. Core Attention then computes scores with Q′ and K′ and gathers the original V using those weights.
 
 RoPE itself does not retrieve another token's vector. It uses only each token's Q or K and that token's position, and the same procedure applies to the other heads. **The position-dependent transformation is performed independently for each token; the transformed vectors are compared in Q′K′ᵀ.**
 
@@ -34,7 +34,7 @@ What does it mean to rotate a vector? RoPE **groups the components of a head's v
 
 [![Treat the two components [1, 1] as a vector in a plane and rotate it by 30 degrees. The resulting components are approximately [0.366, 1.366], and the vector's length is preserved. The formulas show how cosine and sine produce the two output components.](/images/rope/en/03-pair-rotation.png)](/images/rope/en/03-pair-rotation.png)
 
-Rotating this vector by 30° changes its components to approximately `[0.366, 1.366]`. **Rotation changes the two component values but preserves the vector's length.** The computation combines the original components using the cosine and sine of the rotation angle. As shown in Figure 3, the first output is `a cos α − b sin α`, and the second is `a sin α + b cos α`. The 30° angle in the figure was chosen to make the change easy to see.
+Rotating this vector by 30° changes its components to approximately `[0.366, 1.366]`. **Rotation changes the two component values but preserves the vector's length.** The computation combines the original components using the cosine and sine of the rotation angle. As shown in Figure 3, the first output is `a cos α − b sin α`, and the second is `a sin α + b cos α`.
 
 ## Choosing the rotation angle by token position and component pair
 
@@ -42,13 +42,13 @@ RoPE determines its rotation angles from **the token position and the rotation r
 
 [![Rotate the same input [1, 1, 1, −1] at positions 0, 1, and 2. The first component pair rotates by 0, 30, and 60 degrees; the second rotates by 0, 10, and 20 degrees. Together, the two pairs still contain four components.](/images/rope/en/04-position-and-pairs.png)](/images/rope/en/04-position-and-pairs.png)
 
-Token 1 is at position 0, so both pairs have a rotation angle of 0°. Token 2 is at position 1, so the angles are 30° and 10°; token 3 is at position 2, so they are 60° and 20°. Blue and green distinguish **two component pairs within the same head**, rather than different heads. The figure holds the input fixed to compare only the effect of position.
+Token 1 is at position 0, so both pairs have a rotation angle of 0°. Token 2 is at position 1, so the angles are 30° and 10°; token 3 is at position 2, so they are 60° and 20°. Blue and green distinguish **two component pairs within the same head**, rather than different heads.
 
-Basic RoPE defines the rotation rate of each component pair using the following formula. Here, dh is the dimension of the head vector being rotated, and the pair index i runs from 0 to `dh/2 − 1`. B is the base that determines the distribution of rotation rates; the [original RoPE paper](https://arxiv.org/html/2104.09864v5#S3.SS2.SSS2) uses 10,000.
+Assigning exponentially different rotation rates across component pairs (multiple frequencies) lets the faster-rotating early pairs capture fine-grained distance differences between nearby tokens, while the slower-rotating later pairs reliably distinguish long-range relative positions across extended contexts. Basic RoPE defines each component pair's rotation rate with the following formula. Here, dh is the dimension of the head vector being rotated, and the pair index i runs from 0 to `dh/2 − 1`. B is the base that governs the distribution of rotation rates; the [original RoPE paper](https://arxiv.org/html/2104.09864v5#S3.SS2.SSS2) uses 10,000.
 
 <math xmlns="http://www.w3.org/1998/Math/MathML" display="block" aria-label="Theta i equals B raised to minus 2i over dh."><mrow><msub><mi>θ</mi><mi>i</mi></msub><mo>=</mo><msup><mi>B</mi><mrow><mo>−</mo><mfrac><mrow><mn>2</mn><mi>i</mi></mrow><msub><mi>d</mi><mi>h</mi></msub></mfrac></mrow></msup></mrow></math>
 
-θᵢ is **the additional rotation angle applied to component pair i for each step forward in position**, measured in radians. For example, with dh = 4 and B = 10,000, θ₀ for the first pair is 1, and θ₁ for the second pair is 0.01. The figure's 30° and 10° are illustrative values, not the values from this configuration. The angle applied at token position p is:
+θᵢ is **the additional rotation angle applied to component pair i for each step forward in position**, measured in radians. For example, with dh = 4 and B = 10,000, θ₀ for the first pair is 1, and θ₁ for the second pair is 0.01. The angle applied at token position p is:
 
 <math xmlns="http://www.w3.org/1998/Math/MathML" display="block" aria-label="The rotation angle at position p for pair i equals p times theta i."><mrow><msub><mi>α</mi><mrow><mi>p</mi><mo>,</mo><mi>i</mi></mrow></msub><mo>=</mo><mi>p</mi><msub><mi>θ</mi><mi>i</mi></msub></mrow></math>
 
@@ -58,17 +58,17 @@ For component pair i of Q or K, written as `[a, b]`, we substitute this angle in
 
 ## Rotating by absolute position, comparing by relative position
 
-Each vector is rotated according to its own position, so how does the difference between two token positions enter the comparison? Figure 5 compares **two cases with the same Q and K before rotation**. For one component pair, Q is `[1, 0]`, K is `[1, 1]`, and the rotation rate is 30° per position. Here we consider only the position-dependent rotations and dot products, before applying a mask.
+Each vector is rotated by its own absolute position—so how does the relative position difference between two tokens enter their dot product? Figure 5 verifies relative-distance invariance by **comparing two cases with identical pre-rotation Q and K (`Q=[1, 0]`, `K=[1, 1]`, 30° per step) prior to causal masking**.
 
 [![On the left, Q is at position 0 and K at position 1. On the right, Q is at position 1 and K at position 2. K position minus Q position is 1 in both cases. Rotating both Q and K by another 30 degrees preserves their 75-degree angle and dot product of approximately 0.366.](/images/rope/en/05-relative-position.png)](/images/rope/en/05-relative-position.png)
 
 On the left, Q is at position 0 and K at position 1, so their rotations are 0° and 30°. On the right, Q is at position 1 and K at position 2, so their rotations are 30° and 60°. **The right-hand case is the result of rotating both vectors on the left by another 30°.** Rotating both vectors by the same angle changes their individual directions but preserves the angle between them. Their lengths are also preserved, so the dot product is approximately 0.366 in both cases.
 
-The **token positions differ by one in both cases**. On the left, `K position − Q position = 1 − 0 = 1`; on the right, it is `2 − 1 = 1`. For component pair i, the difference between the applied rotation angles is also the same: `(K position − Q position) × θᵢ`. RoPE rotates each vector according to its absolute position, but the positional effect on their dot product takes this relative form. The same principle applies to the full Q–K dot product, which sums the dot products of all component pairs.
+The **token positions differ by one in both cases**: `K position − Q position = 1 − 0 = 1` on the left and `2 − 1 = 1` on the right. In an actual decoder's causal masking stage, future-position scores such as `Q=0, K=1` are masked out to `−∞`, yet the relative-distance invariance principle—that the dot product depends solely on the angle difference `(K position − Q position) × θᵢ`—holds identically when attending to past tokens (`K position ≤ Q position`). RoPE rotates each vector by its absolute position so that the absolute positions cancel out in the dot product, leaving only the relative position.
 
 ## Position information changes Attention scores
 
-Let us return to the Q and K used in the previous article. Figure 6 **compares scores before and after applying RoPE to the same Q and K**. The token positions are 0, 1, and 2, using the same illustrative rotation rates of 30° and 10° as in Figure 4. In both score matrices, each dot product is divided by √dh = 2.
+Let us now apply RoPE to the Q and K from the earlier Core Attention example. Figure 6 **compares scores before and after applying RoPE to the same Q and K**, with token positions 0, 1, and 2 and the rotation rates from Figure 4 (30° and 10°). Both score matrices divide the dot products by √dh = 2.
 
 [![Compare scores before and after applying RoPE to the previous article's Q and K. Token 3's score row changes from [1, 0, 3] to approximately [0.866, −0.430, 3]. A causal mask and Softmax are then applied before computing the weighted sum of V.](/images/rope/en/06-attention-scores.png)](/images/rope/en/06-attention-scores.png)
 
@@ -76,4 +76,4 @@ For token 3, the score row changes from `[1, 0, 3]` to approximately `[0.866, �
 
 The remaining computation is the same as in the previous article. The causal mask limits which tokens can be attended to, Softmax computes weights, and V is aggregated with those weights. V itself is unchanged, but **the scores computed from Q and K with position information determine how much each Value contributes**.
 
-RoPE groups each token's Q and K components into pairs and rotates them according to position. The input and output dimensions stay the same, and the rotation itself is computed independently for each token. Comparing the transformed Q and K makes **both their content and the relative position of the two tokens contribute to the Attention score**.
+By grouping each token's Q and K components into pairs and rotating them by position, RoPE **reflects both vector content and relative token position in the Attention score**. From a systems perspective, because RoPE is a per-token, element-wise operation, it is straightforward to fuse into a kernel immediately after the Q and K projections; during inference, the **KV cache** stores the already-rotated `K′` to avoid redundant rotations in subsequent decoding steps. Furthermore, models supporting ultra-long contexts—such as **Qwen3.5-9B** (256K) and **Inkling 2 Mini** (1M)—extend their rotational periods by increasing the base `B` or scaling the frequencies.

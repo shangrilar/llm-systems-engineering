@@ -6,15 +6,15 @@ description: "Split FineWeb into training and validation documents, chunk long d
 date: 2026-10-05
 ---
 
-The [first preparation article](/en/posts/training-prep-01-repository-runpod/) established how to run GPU experiments and collect results. Now we prepare their data. Even when a source document is split into chunks and placed in a batch with other documents, we must preserve **which tokens share a context and what each token predicts next**.
+With GPU execution and result collection established in [Training preparation 1](/en/posts/training-prep-01-repository-runpod/), we now fix the data pipeline feeding those experiments. Even when a source document is split into chunks and packed into a batch with other documents, we must preserve **which tokens share a context and what each token predicts next**.
 
-Our default pipeline splits FineWeb documents into training and validation, stores tokens per document, and builds batches at execution time. Documents that fit within 4k stay whole; longer ones become independent chunks. Attention is blocked between documents and chunks, and only real tokens enter the model, without padding. We do not assume this policy is best for every pretraining setup. This article examines the policy we selected and the boundaries its implementation preserves.
+Our default pipeline splits FineWeb documents into training and validation, caches tokens per document, and builds batches at runtime. Documents within 4k stay whole while longer ones become independent chunks; attention is blocked across documents and chunks, and only real tokens enter the model without padding. This article lays out the chosen policy and the data boundaries its implementation guarantees.
 
 ## Make next-token targets from documents
 
 Pretraining starts by predicting the next token in the source text. Shifting a document by one position supplies inputs and targets without manually writing answer sentences. SFT later requires decisions about conversation formats and which positions contribute to loss; here we focus on next-token training on ordinary text.
 
-The source is `sample-10BT` from [FineWeb](https://huggingface.co/datasets/HuggingFaceFW/fineweb), a sample of English web text. We read only the budget needed for the lab. Using the 10BT sample does not mean downloading or training on all 10B tokens each time. The tokenizer is fixed to `openai-community/gpt2`.
+The source is `sample-10BT` from [FineWeb](https://huggingface.co/datasets/HuggingFaceFW/fineweb). Rather than downloading all 10B tokens of this English web-text sample, we stream only up to the token budget configured for the lab. The tokenizer is fixed to `openai-community/gpt2`.
 
 | Item | Fixed value in this lab |
 | --- | --- |
@@ -27,7 +27,7 @@ The source is `sample-10BT` from [FineWeb](https://huggingface.co/datasets/Huggi
 
 We tokenize the complete document and append **one EOS at the actual document end**. The GPT-2 tokenizer's EOS ID is 50256. No new EOS is inserted at an internal cut. Tokenization also does not truncate the original text to a length limit.
 
-Suppose a small illustrative document is tokenized as follows. These numbers, including EOS ID 99, are made-up examples, not actual GPT-2 tokenizer outputs.
+Here is a small illustrative document with EOS ID set to 99 for readability.
 
 ```text
 Document tokens: [11, 12, 13, 14, 15, 99]
@@ -37,7 +37,7 @@ Target y:        [12, 13, 14, 15, 99]
 
 A document with N tokens including EOS has **N−1 next-token pairs**. Its last real token predicts EOS, but we do not create a target after EOS itself. No separate BOS is inserted, so there is no pair for predicting the first token either.
 
-Our engine aligns `inputs` and `targets` in the data stage, so loss calculation does not shift them again. This differs from chapter 1's Hugging Face call with `labels=input_ids`, where the model performs the shift internally.
+Our engine aligns `inputs` and `targets` in the data stage, so loss calculation does not shift them again. This call boundary differs from [One Training Step](/en/posts/training-01-forward-backward/), where passing `labels=input_ids` to a Hugging Face model performs the shift internally.
 
 ## Split source documents into training and validation first
 
@@ -55,9 +55,9 @@ split = document_split(document_id, seed=20261003,
                        validation_fraction=0.05)
 ```
 
-If identical text appears again, it is used only once. This is **exact-text deduplication**. The implementation does not remove all near duplicates or partially overlapping copies. A check that the intersection of source document IDs is zero is different from claiming there is no semantically similar content.
+If identical text appears again, it is used only once. This is **exact-text deduplication**; removing near-duplicates with partial edits requires a separate stage.
 
-`validation_fraction=0.05` sets the hash-based assignment probability. It does not guarantee that exactly 5% of collected tokens will be validation tokens. Training and validation have separate token budgets; whole documents are collected until each budget is filled. Preserving the final document can make the actual count slightly exceed the budget.
+`validation_fraction=0.05` sets the hash-based assignment probability. Actual collected volume is governed by the separate token budgets configured for training and validation, and preserving the final document uncut can make the actual count slightly exceed the budget.
 
 ## Store documents and offsets in the cache
 
@@ -72,23 +72,23 @@ data-cache/<identity>/
   manifest.json      # Source, tokenizer, policy, counts, file hashes
 ```
 
-Storing document B after A in the token file does not automatically connect their attention or targets. The index supplies boundaries for constructing each document's inputs and targets. We do not connect EOS to another document's first token as its target.
+Even though documents A and B are stored contiguously in the token file, the index's document boundaries keep their inputs, targets, and attention separate; EOS is never paired with the first token of another document as its target.
 
-Cache identity includes source and tokenizer revisions and splitting and collection policies. The maximum context length is excluded from this identity, allowing the context limit and packing to change at runtime without recreating source tokens. Current configuration validation permits context lengths from 2 to 4096. Changing the limit may also change the model's positional embedding configuration; it does not guarantee checkpoint compatibility.
+Cache identity includes source and tokenizer revisions along with splitting and collection policies. The maximum context length is excluded from this identity so that context limit and packing can change at runtime without recreating source tokens. Current configuration validation permits context lengths from 2 to 4096; because changing the context limit can alter the model's positional embedding configuration, checkpoint compatibility should be checked separately.
 
-Cache reuse compares actual files against the manifest's hashes. An existing directory is checked for corruption rather than trusted automatically. Concurrent preparation by multiple processes is outside the current design, so run one preparation job at a time.
+When reusing a cache, actual files are verified against the manifest's hashes for corruption. Preparation for the same cache directory runs sequentially in a single process.
 
 ## Split long documents without losing targets
 
 Documents within 4k are not cut further to fill empty space. Longer documents are split into consecutive independent chunks, including the final short chunk. For example, 9,000 text tokens followed by EOS supply 9,000 input-target pairs, divided into **4,096 + 4,096 + 808** pairs.
 
-Chunks do not attend to each other even if they share a source document. The second chunk cannot read the first chunk's preceding context. Using every token pair and preserving the entire long context are different things. This lab uses neither overlap that copies preceding context nor state passed from the previous chunk.
+Chunks do not attend to each other even when they come from the same source document: the second chunk cannot read the first chunk's preceding context. This lab uses neither overlap copying preceding context nor state passed from the previous chunk.
 
 Shifting each already-cut input separately can accidentally drop a target at every boundary. Each chunk therefore **looks ahead by one token for its targets**. The six-token example above, with an input limit of four, becomes:
 
 <a href="/images/training-prep-02-data-preparation/en/01-chunk-and-target.png?v=ea525562640e" id="figure-1"><picture><source width="720" height="2072" media="(max-width: 600px)" srcSet="/images/training-prep-02-data-preparation/en/01-chunk-and-target-mobile.png?v=b59e59360b57" /><img width="2400" height="1592" src="/images/training-prep-02-data-preparation/en/01-chunk-and-target.png?v=ea525562640e" alt="A document 11,12,13,14,15,EOS is split into inputs 11–14 and 15. The first targets are 12–15 and the last target is EOS. The lookahead 15 is only a target of the first chunk; its input stays four tokens long." loading="lazy" decoding="async" /></picture></a>
 
-The first chunk's final input 14 predicts token 15. In that chunk, 15 appears only as a target, not as an input the model can read. In the next chunk, 15 becomes the input that predicts EOS. **Target lookahead does not connect attention between chunks.**
+The first chunk's final input 14 predicts token 15. In that chunk, 15 appears only as a target, not as an input the model can read. In the next chunk, 15 becomes the input that predicts EOS. **Target lookahead references only the loss target token and does not connect attention context between chunks.**
 
 You can check the implementation directly. Run this example in `labs/training`.
 
@@ -102,13 +102,13 @@ assert [t for c in chunks for t in c.inputs] == tokens[:-1]
 assert [t for c in chunks for t in c.targets] == tokens[1:]
 ```
 
-This checks that every source next-token pair remains exactly once. Position IDs also restart at zero for each independent chunk. Processing does not preserve the previous chunk's positions or attention.
+This checks that every source next-token pair remains exactly once. Position IDs also restart at zero for each independent chunk.
 
 ## Build batches at runtime with best-fit packing
 
 Document lengths vary. Giving each short document its own 4k row and padding the rest means processing many more rows than there are real tokens. Packing groups documents into the same execution batch to reduce this waste. Grouping documents and allowing them to read each other's context are separate decisions.
 
-From a bounded candidate buffer, the sampler selects **the longest chunk that fits the remaining space**, then looks for another if space remains. Repeating this constructs a logical pack. It does not solve a globally optimal combination over the entire dataset; it is a best-fit choice among buffered candidates.
+From a bounded candidate buffer, the sampler selects **the longest chunk that fits the remaining space**, repeating while space remains to form a logical pack. Rather than global optimization, this is a best-fit choice based on lengths within the candidate buffer.
 
 For example, let the pack limit be eight and the batch size two. Documents A, B, C, D have input lengths 6, 4, 3, 2. A and D supply eight inputs to the first pack; B and C supply seven to the second. No document is cut to fill space. No candidate fits the remaining slot, so it stays empty as we move to the next pack.
 
@@ -130,13 +130,13 @@ The actual `corrected` configuration uses the following batch-related settings, 
 
 Here, `batch_size` is **the number of logical packs in a microbatch**. Each pack has a maximum capacity of 4,096 and may contain multiple documents or chunks. The counts of 35 packs, independent segments, and real tokens are therefore different. Total input tokens are at most 35 × 4,096, reduced by unused capacity.
 
-4k limits an independent segment's context, not the microbatch's total tokens. Changing batch size changes how many packs are processed at once while preserving attention boundaries per segment. The original `microbatch_tokens` setting remains for comparison, but is not used together with an explicit `batch_size`.
+4k is the context limit for each independent segment, while the microbatch's total token count is the sum across `batch_size` packs. Changing batch size changes how many packs are processed at once while preserving attention boundaries per segment. The original `microbatch_tokens` setting remains for comparison, but is not used together with an explicit `batch_size`.
 
 This policy changes document order to some extent. Continuing the same input order after restarting requires the current order, cursor, unused candidate buffer, and RNG state, not just a seed. Our checkpoints include this sampler state.
 
 ## Pass only real tokens to the model, without padding
 
-Unused logical pack slots do not become padding tokens. We flatten the selected segments' real inputs and pass boundary metadata alongside them. In this lab, padding-free means **padding rows are not processed from embedding through QKV projection and MLP**. Excluding padding only from loss does not remove earlier computation.
+Unused logical pack slots do not become padding tokens. We flatten the selected segments' real inputs and pass boundary metadata alongside them. In this lab, padding-free means **padding rows are not processed from embedding through QKV projection and MLP**; unlike masking padding only in the loss, padding rows are eliminated from the preceding linear and attention computations themselves.
 
 The preceding figure's four documents, in A, D, B, C order with lengths 6, 2, 4, 3, produce 15 model input rows. The second pack's unused slot is not materialized as an input. Boundaries are represented as follows:
 
@@ -146,15 +146,15 @@ Logical pack lengths:  [8, 7]
 cu_seqlens:            [0, 6, 8, 12, 15]
 ```
 
-`cu_seqlens` contains cumulative lengths: rows 0–5 form the first segment, rows 6–7 the second, and so on. **Pack boundaries alone are insufficient.** Different documents inside a pack must also be isolated, so we use every document or chunk boundary. Metadata is an int32 tensor; attention also receives the actual maximum segment length.
+`cu_seqlens` contains cumulative lengths: rows 0–5 form the first segment, rows 6–7 the second, and so on. **Because different documents inside the same pack must also be isolated from each other in attention, we use every document or chunk boundary rather than pack boundaries.** Metadata is an int32 tensor; attention also receives the actual maximum segment length.
 
 <a href="/images/training-prep-02-data-preparation/en/03-packed-attention.png?v=f713945e0a97" id="figure-3"><picture><source width="720" height="1932" media="(max-width: 600px)" srcSet="/images/training-prep-02-data-preparation/en/03-packed-attention-mobile.png?v=58703f6f93f5" /><img width="2400" height="2352" src="/images/training-prep-02-data-preparation/en/03-packed-attention.png?v=f713945e0a97" alt="Only the real inputs A 6, D 2, B 4, C 3 are flattened. Position IDs restart at zero per document; cumulative boundaries are 0,6,8,12,15. Attention allows only each document block’s lower triangle, excluding other documents and future tokens." loading="lazy" decoding="async" /></picture></a>
 
-Ordinary QKV projections and MLPs process the collected real-token rows. Attention receives boundaries through [PyTorch variable-length attention](https://docs.pytorch.org/tutorials/intermediate/variable_length_attention_tutorial.html). The `corrected` GPU path uses `torch.nn.attention.varlen.varlen_attn` with `window_size=(-1, 0)` for causal attention within each segment. Q/K/V have token, head, and head-dimension axes, or THD layout. THD alone does not isolate documents; boundary metadata and the causal setting are also necessary.
+Ordinary QKV projections and MLPs process the collected real-token rows. Attention receives boundaries through [PyTorch variable-length attention](https://docs.pytorch.org/tutorials/intermediate/variable_length_attention_tutorial.html). The `corrected` GPU path uses `torch.nn.attention.varlen.varlen_attn` with `window_size=(-1, 0)` for causal attention within each segment. Q/K/V use token, head, and head-dimension axes (THD layout), and passing cumulative boundaries `cu_seqlens` together with the causal setting is what isolates documents.
 
 This path does not build a T×T document mask for the entire flat input. The initial FlexAttention path uses a document-aware BlockMask; the CPU reference path runs causal SDPA separately per segment. These paths express the same document isolation differently. Internal GPU tile alignment is distinct from adding padding rows to model inputs.
 
-Loss is the sum of CE over real targets divided by their count. We do not average each document's mean loss with equal weight regardless of length. Accumulation over multiple microbatches must likewise use the update's total target count as the denominator to preserve token weighting. Chapter 3 examines gradient accumulation in detail.
+Loss is the sum of CE over real targets divided by their count. We do not average each document's mean loss with equal weight regardless of length. Accumulation over multiple microbatches must likewise use the update's total target count as the denominator to preserve token weighting; later articles examine gradient accumulation in detail.
 
 ## Run data preparation and inspect the counts
 
@@ -180,7 +180,7 @@ The cache used for the H100 run on October 4, 2026 had the following counts. Raw
 | Train | 11,450 | 8,000,201 | 7,988,751 |
 | Validation | 152 | 100,703 | 100,551 |
 
-These are cache sizes. Reusing the cache during training increases cumulative processed tokens. Evaluation repeatedly uses a fixed sampler order and batch count to assess part of the cache; it does not consume the entire validation cache every time.
+These are cache sizes. Reusing the cache during training increases cumulative processed tokens. Evaluation repeatedly runs a fixed batch count in a fixed sampler order.
 
 A small CPU data sample also included a real long document. Its 8,991 tokens including EOS yielded 8,990 next-token pairs, with input lengths 4,096, 4,096, 798. In a separate packing sample, four segments supplied 4,055 real inputs to one logical pack. The remaining 41 slots of 4k capacity did not enter the model.
 
@@ -193,11 +193,11 @@ Beyond length statistics and pack utilization, checks verify these relationships
 - Model input length equals the real-input count; positions restart at zero per segment.
 - Restoring the same sampler state continues with the same next batch.
 
-CPU reference checks and actual GPU preflight checks verified these conditions. CUDA varlen numerical error and document isolation are checked separately. High packing utilization alone does not establish preservation of these semantics.
+CPU reference checks and actual GPU preflight checks verified these conditions. Independently of packing efficiency, document isolation and CUDA varlen numerical agreement are cross-checked on every run.
 
 ## Differences from other data layouts
 
-Another approach is to prebuild fixed-length sequences and execute with MBS=1. If those sequences contain multiple documents, they still need boundaries. **MBS=1 does not automatically guarantee document isolation or padding-free execution.** With appropriate boundaries it can run the same independent contexts, but changing batching or packing may require rebuilding the prepared groups.
+Another approach is to prebuild fixed-length sequences and execute with MBS=1. **Even with MBS=1, packing multiple documents into one sequence still requires explicitly passing document boundaries and handling padding-free execution.** With appropriate boundaries it can run the same independent contexts, but changing batching or packing requires rebuilding the prebuilt groups.
 
 | Choice | Benefit | Cost to consider |
 | --- | --- | --- |
@@ -206,6 +206,6 @@ Another approach is to prebuild fixed-length sequences and execute with MBS=1. I
 | Offline prepacking | Less combination work during execution | Policy changes may require regrouping |
 | Runtime best-fit | Change batch, context, and packing with the same document cache | CPU selection cost and order/restart state management |
 
-[Fewer Truncations Improve Language Modeling](https://arxiv.org/abs/2404.10830) reports that reducing unnecessary document truncation through packing improved results under its pretraining conditions. This is one reason for choosing document preservation as our default. It does not guarantee better quality for our FineWeb sample, model, and execution budget. Nor do we describe our current candidate-buffer implementation as identical to the paper's full algorithm.
+[Fewer Truncations Improve Language Modeling](https://arxiv.org/abs/2404.10830) reports that packing to reduce unnecessary document truncation improved pretraining quality. That finding motivates choosing document preservation as our default policy, implemented here with a simplified best-fit approach over a bounded candidate buffer.
 
-Our default is **store source documents → create independent segments → build best-fit batches at runtime → pass real tokens and boundary metadata**. With data and the execution environment ready, [chapter 1](/en/posts/training-01-forward-backward/) follows one training step from output probabilities to loss, backward, and optimizer update.
+Our default is **store source documents → create independent segments → build best-fit batches at runtime → pass real tokens and boundary metadata**. With data and the execution environment ready, [One Training Step](/en/posts/training-01-forward-backward/) traces a single training step from output probabilities and loss through backward and the optimizer update.

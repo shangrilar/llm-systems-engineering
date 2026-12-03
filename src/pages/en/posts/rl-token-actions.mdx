@@ -8,9 +8,9 @@ date: 2026-09-25
 
 import RLFigure from '../../../components/RLFigure.astro';
 
-When you think of reinforcement learning, an AI playing a game or a robot moving around may come to mind first. They observe the current situation, choose an action, and learn from the outcome to make better choices next time. What, then, counts as an action for an LLM that produces sentences, and what outcome do we evaluate?
+Applying reinforcement learning to an LLM that generates text requires defining two things first: what action the model chooses at each step, and what outcome receives a reward.
 
-In this series, we will treat **choosing the next token from the context** as an action. Tokens are the units a model uses to handle text; they can be words, parts of words, punctuation, and more. We will first map movement in a maze to token selection, then follow how many choices form a response and how that response is evaluated. Understanding this flow will help us connect rewards, learning algorithms, and inference and training systems to the parts they play in the same process.
+In LLM reinforcement learning, **choosing the next token from the context** is treated as an action. Tokens are the basic units a model uses to handle text, such as words, subwords, and punctuation. Mapping movement in a maze to token generation clarifies the overall structure: many choices form a single response, and that response is evaluated to drive policy learning.
 
 ## A Policy Chooses Actions from the Current Situation
 
@@ -18,13 +18,13 @@ Consider the problem of moving from a starting point to a goal in a small maze. 
 
 We call the current situation the **state**, and the chosen move an **action**. The rule that determines which action to choose from a state is the **policy**. A policy can be as simple as “always move right,” or it can be a neural network that takes the map and position as input and computes the probability of choosing each direction.
 
-The policy and evaluation have different jobs. The policy chooses the next move. Evaluation expresses, as a score, whether those choices helped reach the goal. We call this score a **reward**. Learning uses the actions actually taken and the rewards received to change the policy so that it can achieve better outcomes in the future.
+The policy and evaluation serve different roles. The policy chooses the next move, and evaluation expresses, as a score, whether those choices helped reach the goal. We call this score a **reward**. Learning uses the actions actually taken and the rewards received to update the policy so that it achieves better outcomes in the future.
 
 We can map the same roles to an LLM. The figure below arranges movement in a maze and token generation in the same sequence. It is our own reconstruction, drawing on the perspective presented in Nathan Lambert’s RLHF Book.
 
 <RLFigure id="rl-01/01-role-mapping" alt="In a maze, the policy observes the current position and map, chooses a move, and changes position. An LLM observes the question and generated tokens, chooses the next token, and extends the context. Both examples evaluate the completed outcome and use experience and reward to train the policy afterward." />
 
-Both examples in the figure have a loop in which the policy chooses another action from the changed situation. Choosing an action changes what it will see next, and the policy makes another choice in that new situation. The dashed line from evaluation after completion back to the policy means that the experience is used for subsequent learning. It does not mean that the weights must be updated immediately after every action. [RLHF Book — Training Overview](https://rlhfbook.com/c/03-training-overview)
+Both examples in the figure have a loop in which the policy chooses another action from the changed situation. Choosing an action changes what it will see next, and the policy makes another choice in that new situation. The dashed line from evaluation after completion back to the policy indicates that collected experience feeds into subsequent training; weight updates occur separately after gathering experience. [RLHF Book — Training Overview](https://rlhfbook.com/c/03-training-overview)
 
 ## An LLM Chooses the Next Token
 
@@ -40,15 +40,15 @@ Some papers and explanatory diagrams group the entire response into a single act
 
 ## Rewarding a Response Made of Many Tokens
 
-Let us now follow the same process in time order. In the figure, x₁ and x₂ are symbols for the first and second tokens selected. They do not indicate how a particular tokenizer splits the string “2+3=5.”
+Let us now follow the same process in time order. In the figure, x₁ and x₂ are abstract symbols representing the first and second tokens selected.
 
 <RLFigure id="rl-01/02-token-actions-response-reward" alt="The same LLM selects x1 from the question, then selects x2 from the context containing the question and x1. Repeated choices complete the response 2+3=5. The response receives a reward of +1 once after its answer is verified." />
 
 First, the model reads the question and selects x₁. Next, it reads the question together with x₁ and selects x₂. This process repeats until the response ends, at which point the completed content is passed to an evaluation function. Here, we use a simple rule: check whether the final answer is 5, and give +1 if it is correct.
 
-**+1 is the score assigned to the completed response.** It does not mean that every token independently received +1, or that we have determined how much each token contributed to the correct answer. There may be many ways to express the same correct answer, and a long generated response can contain both useful and unnecessary choices.
+**+1 is a single score assigned to the completed response as a whole.** This score alone cannot separate how much each individual token contributed to the correct answer. Many different expressions can yield the same correct answer, and a long generated response can mix helpful choices with unnecessary ones.
 
-Obtaining an evaluation result for the response and deciding how to use that result to learn from each generation choice are therefore separate steps. This distinction is the starting point for the advantages and losses we will discuss in the next article.
+Obtaining an evaluation result for the response and determining the learning signal for each generation choice are therefore separate stages. This distinction is the starting point for the advantages and losses covered in [How Rewards Change Token Generation Probabilities](/en/posts/rl-reward-to-update/).
 
 ## How to Judge a Good Response
 
@@ -56,7 +56,7 @@ For a question whose answer can be checked, such as “What is 2+3?”, we can u
 
 Other criteria, such as whether an explanation is more helpful or follows a request better, are difficult to judge against a single correct answer. In such cases, we can train a **reward model** to predict preferences from data in which people compare responses, then use that model’s scores. InstructGPT used such a reward model to evaluate responses generated by a language model and train the policy. [InstructGPT](https://arxiv.org/abs/2203.02155)
 
-Both methods occupy the position in the figure where a completed response is evaluated. A reward model and an answer verifier do not have to run together. We choose an evaluation method according to the behavior we want the model to learn to produce more often. The figure also distinguishes the process of appending tokens to change the context from the process of scoring a completed response.
+Both methods occupy the position in the figure where a completed response is evaluated. Depending on the task’s evaluation criteria, we choose the appropriate approach—an answer verifier or a reward model. The figure also distinguishes the process of appending tokens to change the context from the process of scoring a completed response.
 
 ## Changing Future Choices with Generated Experience
 
@@ -64,8 +64,6 @@ While producing a response, the model selects tokens in sequence. During trainin
 
 In practice, LLM RL usually starts from a pretrained model that can already generate language, or from a model that has undergone supervised fine-tuning (SFT). It adjusts the choices made with that existing generation capability to better match the task’s evaluation criteria.
 
-This article has used the case of evaluating a single-turn response once it is complete. Other reinforcement learning tasks can also give rewards only at the end, and LLMs can use intermediate rewards, tool calls, and multi-turn interactions. In each case, the first connection to look for is how actions are selected in the current situation and how that experience is used for learning.
-
-In the next article, we will unfold the learning side of this connection. We will go step by step through computing advantages from response scores, combining them with the current probabilities of the selected tokens, and updating the weights.
+This article has used single-turn response completion followed by a single evaluation as its baseline case. Practical LLM RL extends this to intermediate rewards, tool calls, and multi-turn interactions; in every case, the central structure selects actions from the current context and connects the resulting experience to learning. Next, [How Rewards Change Token Generation Probabilities](/en/posts/rl-reward-to-update/) traces the computational path that derives advantages from response scores, combines them with the probabilities of selected tokens, and updates the weights.
 
 <small>Terminology: SFT is also part of post-training in the broad sense. This site covers supervised learning and RL in separate training and RL series to explain their principles step by step.</small>
