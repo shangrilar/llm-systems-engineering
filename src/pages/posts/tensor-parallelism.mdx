@@ -52,7 +52,9 @@ Multi-Head Attention에서도 동일한 원리가 적용됩니다. 각 헤드는
 
 이어서 Output Projection 가중치 `W_O`를 담당 헤드에 맞춰 **행 분할**하면, 헤드 출력을 중간에 모으지 않고 곧바로 `W_O`를 곱해 부분합을 만든 뒤 마지막에 **All-Reduce 한 번**으로 합산합니다.
 
-GQA(Grouped-Query Attention)처럼 여러 Q 헤드가 하나의 KV 헤드를 공유하는 모델에서는 KV 헤드 수가 자연스러운 분할 경계가 됩니다. 예를 들어 **Qwen3.5-9B**의 Full Attention 층은 `h_q = 16`, `h_kv = 4`(`d_h = 256`)이므로, TP=4까지는 KV 헤드를 GPU당 1개씩 깔끔하게 나누고 TP=8에서는 KV 헤드를 복제해 배치합니다.
+GQA(Grouped-Query Attention)처럼 여러 Q 헤드가 하나의 KV 헤드를 공유하는 모델에서는 KV 헤드 수(`h_kv`)가 자연스러운 분할 경계가 됩니다. 예를 들어 **Qwen3.5-9B**의 Full Attention 층은 `h_q = 16`, `h_kv = 4`(`d_h = 256`)이므로, `TP ≤ h_kv`(예: TP=4)까지는 GPU당 Q 헤드 4개와 KV 헤드 1개를 겹치지 않게 배정할 수 있습니다.
+
+반면 **`h_kv < TP`**(예: `h_kv = 4`에 TP=8 적용)인 경우에는 각 GPU에 서로 다른 KV 헤드를 1개씩 나눌 수 없습니다. 이때 KV 헤드를 일부 GPU에만 두고 매 스텝 통신으로 가져오는 대신, **동일한 KV 헤드의 가중치(`W_K`, `W_V`)와 추론 시 KV 캐시를 `TP / h_kv`개 GPU씩(예: TP=8이면 2개 GPU씩) 복제해 배치**합니다. 예컨대 GPU 0과 GPU 1은 같은 KV 헤드 0을 복제해 보관하면서 각각 Q 헤드 0~1과 2~3을 맡습니다. 이렇게 하면 Attention 점수 계산과 Softmax, `V` 가중합까지 **추가 통신 없이 로컬에서 완료**하고 마지막 `W_O` 뒤 All-Reduce 1회 구조를 그대로 유지할 수 있으며, 대신 복제 배수(`TP / h_kv`)만큼 KV 가중치와 KV 캐시 메모리가 중복 저장됩니다.
 
 ## 레이어 전체에서 통신 위치 확인하기
 
@@ -60,8 +62,12 @@ Pre-Norm Transformer 레이어 하나를 연결하면, Attention 뒤와 FFN 뒤�
 
 <TensorParallelSteps locale="ko" figure="05" />
 
-[Megatron-LM](https://arxiv.org/abs/1909.08053)의 기본 TP 구조에서는 레이어당 순전파 All-Reduce가 2회 발생하므로, `L`개 레이어 전체에서 순전파만으로 `2L`회의 동기식 All-Reduce가 실행 경로(critical path)에 놓입니다.
+[Megatron-LM](https://arxiv.org/abs/1909.08053)의 기본 TP 구조에서는 레이어당 순전파 All-Reduce가 2회 발생하므로, `L`개 레이어 전체에서 순전파만으로 `2L`회의 동기식 All-Reduce가 실행 경로(critical path)에 놓입니다. 배치 크기가 `B`, 시퀀스 길이가 `S`, 은닉 차원이 `d`, 원소당 바이트 수가 `bytes`(BF16이면 2)일 때, Ring All-Reduce 기준 GPU당 레이어 1개의 순전파 총 통신량은 다음과 같습니다.
 
-이 때문에 TP는 매 레이어의 짧은 동기화 지연을 감당할 수 있는 **단일 노드 내부의 고대역폭 인터커넥트**(예: **H200 SXM** 8-GPU 노드의 양방향 **900 GB/s NVLink**) 안에서 사용하는 것이 표준입니다. 노드 간 느린 네트워크로 TP를 넘기거나 행렬을 너무 잘게 나누어 GPU 연산 효율이 떨어지면, 통신 비용이 계산 절감분을 초과합니다.
+<math display="block" aria-label="레이어당 GPU 순전파 All-Reduce 통신량 V_layer = 4 * ((TP - 1) / TP) * B * S * d * bytes"><mrow><msub><mi>V</mi><mtext>layer</mtext></msub><mo>=</mo><mn>4</mn><mo>⋅</mo><mfrac><mrow><mi>TP</mi><mo>−</mo><mn>1</mn></mrow><mi>TP</mi></mfrac><mo>⋅</mo><mi>B</mi><mo>⋅</mo><mi>S</mi><mo>⋅</mo><mi>d</mi><mo>⋅</mo><mtext>bytes</mtext></mrow></math>
+
+학습에서는 역전파에도 레이어당 2회의 All-Reduce가 더해져 스텝당 통신량이 2배가 됩니다. 여기서 핵심은 **연산량 대비 통신량의 비율**입니다. 레이어당 행렬 곱 연산량은 `B · S · d²`에 비례해 GPU당 `1 / TP`로 줄어드는 반면, GPU당 통신량 `V_layer`는 `(TP − 1) / TP`에 비례해 `TP`가 커져도 `4 · B · S · d · bytes`에 수렴하며 줄어들지 않습니다. 따라서 `TP`를 키울수록 GPU당 연산 시간은 짧아지는데 동기식 통신 시간은 유지되므로, 전체 실행 시간에서 통신이 차지하는 비중이 `TP`에 비례해 커집니다.
+
+이 때문에 TP는 매 레이어의 짧은 동기화 지연을 감당할 수 있는 **단일 노드 내부의 고대역폭 인터커넥트**(예: **H200 SXM** 8-GPU 노드의 양방향 **900 GB/s NVLink**, BF16 989 TFLOPS) 안에서 통상 **`TP ≤ 8`** 범위로 사용하는 것이 표준입니다. 노드 간 네트워크로 TP를 넘기면 링크 대역폭이 크게 낮아지고 지연 시간이 늘어나, 매 레이어 2회의 All-Reduce 비용이 행렬 곱 분산으로 얻는 계산 절감분을 초과합니다.
 
 한편 그림 5의 정규화(Norm)와 잔차 연결 구간을 보면, All-Reduce 직후 두 GPU가 동일한 전체 활성값을 중복 보관하며 같은 연산을 반복합니다. [다음 글](/posts/sequence-parallelism/)에서는 이 구간의 활성값과 계산을 토큰 축으로 분할하는 **시퀀스 병렬화**(SP)를 살펴봅니다.

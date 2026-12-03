@@ -34,6 +34,25 @@ GPU 4개가 각각 동일한 모델 가중치 `W` 전체를 보유하고, 요청
 
 실제 [PyTorch DDP](https://docs.pytorch.org/docs/2.14/generated/torch.nn.parallel.DistributedDataParallel.html)는 역전파가 끝날 때까지 기다리지 않고, 기울기를 버킷(bucket) 단위로 묶어 **역전파 계산과 All-Reduce 통신을 겹쳐(overlap)** 실행합니다. 마이크로배치 크기가 GPU마다 다르거나 손실 집계 방식이 다르면 기울기 가중 평균 비율도 이에 맞춰야 합니다.
 
+## 메모리 중복을 줄이는 ZeRO와 FSDP
+
+기본 DDP는 모든 GPU가 모델 가중치, 기울기, 옵티마이저 상태를 통째로 중복 보관합니다. 파라미터 수가 `Ψ`인 모델을 혼합 정밀도 Adam으로 학습하면 GPU마다 BF16 가중치(`2Ψ`), BF16 기울기(`2Ψ`), FP32 마스터 가중치·1차/2차 모멘트(`12Ψ`)를 합쳐 총 `16Ψ` 바이트의 모델 상태 메모리가 필요합니다. 예를 들어 **Qwen3.5-9B**(`Ψ ≈ 9B`)는 추론 가중치만 약 18 GB지만, 학습 모델 상태는 약 144 GB에 달해 활성값을 더하기도 전에 **H200 SXM**(141 GB) 한 장의 용량을 넘깁니다.
+
+[앞 글](/posts/collective-ring-tree/)에서 보았듯 All-Reduce는 **Reduce-Scatter**와 **All-Gather** 두 단계의 결합입니다. <strong>ZeRO(Zero Redundancy Optimizer)</strong>([Rajbhandari et al., 2020](https://arxiv.org/abs/1910.02054))와 PyTorch의 **FSDP**(Fully Sharded Data Parallel)는 이 All-Reduce를 두 단계로 분리해 중복된 모델 상태를 `N`개 GPU에 나누어 보관(sharding)함으로써 GPU당 메모리를 최대 `1 / N`로 줄입니다.
+
+- **ZeRO Stage 1 (Optimizer 상태 샤딩)**: 역전파 뒤 전체 All-Reduce 대신 **Reduce-Scatter**로 각 GPU가 자신이 맡은 `1 / N` 구간의 평균 기울기만 모읍니다. 각 GPU는 자기 구간의 옵티마이저 상태만 보관·갱신한 뒤, **All-Gather**로 갱신된 가중치를 전체 GPU에 공유합니다. 옵티마이저 메모리가 `1 / N`로 줄어들며, 총 통신량은 기본 DDP와 같은 `2Ψ`입니다.
+- **ZeRO Stage 2 (+ Gradient 샤딩)**: 기울기가 계산되는 즉시 Reduce-Scatter로 담당 GPU에 집계하고 나머지 기울기는 곧바로 해제합니다. 옵티마이저 상태와 기울기가 모두 `1 / N`로 줄어들며, 총 통신량은 여전히 `2Ψ`입니다.
+- **ZeRO Stage 3 / FSDP (+ Parameter 샤딩)**: 가중치 자체도 `1 / N`씩 나누어 저장합니다. 순전파에서 각 레이어를 계산하기 직전에 **All-Gather**(`Ψ`)로 가중치를 잠시 모았다가 계산 후 해제하고, 역전파에서도 다시 **All-Gather**(`Ψ`)로 가중치를 복원해 기울기를 구한 뒤 **Reduce-Scatter**(`Ψ`)로 집계합니다. 모델 상태 메모리 전체가 `1 / N`로 줄어드는 대신 순전파 All-Gather가 추가되어 스텝당 통신량이 `3Ψ`로 1.5배 증가합니다.
+
+| 방식 | GPU당 샤딩 대상 | GPU당 모델 상태 메모리 (혼합 정밀도 Adam) | 스텝당 GPU 통신량 |
+| :--- | :--- | :--- | :--- |
+| 기본 DDP | 없음 (전체 복제) | `2Ψ + 2Ψ + 12Ψ = 16Ψ` | `2Ψ` (All-Reduce) |
+| ZeRO Stage 1 | Optimizer 상태 | `2Ψ + 2Ψ + 12Ψ / N` | `2Ψ` (Reduce-Scatter + All-Gather) |
+| ZeRO Stage 2 | Optimizer + Gradient | `2Ψ + (2Ψ + 12Ψ) / N` | `2Ψ` (Reduce-Scatter + All-Gather) |
+| ZeRO Stage 3 / FSDP | Optimizer + Gradient + Parameter | `16Ψ / N` | `3Ψ` (All-Gather × 2 + Reduce-Scatter) |
+
+ZeRO Stage 3와 FSDP에서도 다음 레이어의 가중치 All-Gather를 현재 레이어 연산과 미리 겹쳐(prefetch) 실행하고, 역전파의 Reduce-Scatter 역시 계산과 중첩해 추가 `1Ψ` 통신 비용의 상당 부분을 숨깁니다.
+
 ## 입력을 나누어 처리량 높이기
 
 **DP는 처리량(throughput)을 확장하는 병렬화**입니다. 추론에서는 단위 시간당 완료 요청 수를, 학습에서는 스텝당 처리 토큰 수를 늘립니다.

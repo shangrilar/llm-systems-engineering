@@ -42,18 +42,21 @@ All-Reduce를 두 구간으로 나누어 수행합니다. 먼저 **Reduce-Scatte
 
 GPU 1→0과 GPU 3→2 합산을 동시에 수행한 뒤 GPU 2→0을 더해 루트(GPU 0)에 전체 합을 완성하고, 역방향 2단계로 배포합니다. 4단계로 Ring(6단계)보다 단계 수는 적지만 **매 단계에서 배열 전체를 전송**하며, 단순 단일 트리에서는 루트(GPU 0)에 트래픽이 집중됩니다. 실제 NCCL은 두 개의 이진 트리에 데이터를 나누어 보내 중간 노드의 병목을 분산하는 **Double Binary Tree** 구조를 사용합니다([NCCL Double Binary Tree](https://developer.nvidia.com/blog/massively-scale-deep-learning-training-nccl-2-4/)).
 
-## 단계 수와 전달량을 함께 보기
+## 단계 수와 전달량을 함께 보기: α-β 통신 비용 모델
 
-GPU 수를 `p`, GPU당 입력 배열 크기를 `M` 바이트라 하면 균등 분할 Ring All-Reduce의 비용은 다음과 같습니다.
+GPU 수를 `p`, GPU당 입력 배열 크기를 `M` 바이트, 단계당 시작 지연(latency)을 `α`, 단방향 링크 대역폭을 `B`(바이트당 전송 시간 `β = 1 / B`)라 하면 집합 통신의 소요 시간을 **α-β 통신 비용 모델**로 정량화할 수 있습니다.
 
-```text
-단계 수 = 2(p − 1)
-GPU당 총 송신량 = 2(p − 1)M / p   (수신량도 동일)
-```
+균등 분할 **Ring All-Reduce**는 `2(p − 1)`단계를 거치며 각 GPU가 매 단계 `M / p` 바이트를 송수신합니다.
 
-`p = 4`일 때 각 GPU는 `1.5M`을 보내고 `1.5M`을 받습니다. `p`가 커져도 GPU당 전송량은 `2M`에 수렴하므로(bandwidth-optimal), **큰 메시지에서 대역폭 효율이 매우 높습니다.** 반면 단계 수가 `O(p)`로 늘어나므로 GPU 수가 많고 메시지가 작을 때는 단계당 시작 지연(latency)이 누적되어 불리합니다.
+<math display="block" aria-label="Ring All-Reduce 소요 시간 T_ring = 2(p - 1) alpha + 2((p - 1) / p)(M / B)"><mrow><msub><mi>T</mi><mtext>ring</mtext></msub><mo>=</mo><mn>2</mn><mo>(</mo><mi>p</mi><mo>−</mo><mn>1</mn><mo>)</mo><mi>α</mi><mo>+</mo><mn>2</mn><mfrac><mrow><mi>p</mi><mo>−</mo><mn>1</mn></mrow><mi>p</mi></mfrac><mfrac><mi>M</mi><mi>B</mi></mfrac></mrow></math>
 
-Tree는 단계 수가 `O(log p)`로 늘어나므로 **GPU 수가 많거나 메시지가 작아 지연 시간(latency)이 지배적인 구간**에서 유리합니다. 실제 통신 라이브러리는 데이터를 더 작은 청크로 쪼개 파이프라이닝하며 메시지 크기와 노드 수에 따라 Ring·Tree(또는 NVLS 등)를 동적으로 선택합니다.
+`p = 4`일 때 각 GPU는 `1.5M`을 보내고 `1.5M`을 받습니다. `p`가 커져도 대역폭 항은 `2M / B`에 수렴하므로(bandwidth-optimal), **메시지 `M`이 큰 구간**(예: 학습 시 수십~수백 MB 기울기 동기화)에서 링크 대역폭을 가장 효율적으로 채웁니다. 반면 지연 항이 `2(p − 1)α`로 GPU 수 `p`에 선형 비례해 늘어나므로, 참여 GPU가 많고 메시지가 작을 때는 시작 지연이 누적되어 불리합니다.
+
+**Tree All-Reduce**(파이프라이닝을 적용한 Double Binary Tree 기준)는 단계 수가 로그 스케일로 줄어들며 비용은 다음과 같이 근사됩니다.
+
+<math display="block" aria-label="Tree All-Reduce 소요 시간 T_tree ≈ 2 log_2(p) alpha + 2(M / B)"><mrow><msub><mi>T</mi><mtext>tree</mtext></msub><mo>≈</mo><mn>2</mn><msub><mi>log</mi><mn>2</mn></msub><mi>p</mi><mo>⋅</mo><mi>α</mi><mo>+</mo><mn>2</mn><mfrac><mi>M</mi><mi>B</mi></mfrac></mrow></math>
+
+Tree는 지연 항이 `2 log₂(p) · α`로 완만하게 증가하므로 **GPU 수가 많거나 메시지 `M`이 작아 지연 항(`α`)이 지배적인 구간**(예: 추론 TP의 소형 활성값 All-Reduce)에서 유리합니다. 예를 들어 **H200 SXM** 8-GPU 노드(NVLink 양방향 900 GB/s, 단방향 450 GB/s)에서는 수 KB~수십 KB 수준 메시지의 순수 전송 시간(`M / B`)이 나노초 단위에 불과해 수 마이크로초 규모의 `α` 항이 전체 시간을 좌우하므로 Tree가 빠르고, 수십 MB 이상에서는 `M / B` 대역폭 항이 지배적이므로 Ring이 유리합니다. 실제 통신 라이브러리는 데이터를 더 작은 청크로 쪼개 파이프라이닝하며 메시지 크기와 노드 수에 따라 Ring·Tree(또는 NVLS 등)를 동적으로 선택합니다.
 
 ## 논리적 이웃과 실제 연결 구별하기
 
@@ -62,5 +65,7 @@ Ring과 Tree는 물리적 케이블 배선이 아니라 논리적 전달 순서�
 [![논리적으로 Ring 순서로 전달해도 네 GPU가 공유 스위치를 거칠 수 있습니다.](/images/collective-ring-tree/04-logical-physical.png)](/images/collective-ring-tree/04-logical-physical.png)
 
 서로 다른 논리 전송이 같은 물리 링크를 공유하면 대역폭을 나누어 쓰게 되므로, 같은 Ring이라도 GPU 배치 순서에 따라 실측 대역폭이 달라집니다([NCCL 토폴로지 인식 집합 통신](https://developer.nvidia.com/blog/fast-multi-gpu-collectives-nccl/)). 실무에서는 개발자가 직접 알고리즘을 고정하기보다 NCCL이 토폴로지와 메시지 크기에 맞춰 Ring·Tree·NVLS 등을 자동 선택하게 두는 것이 기본입니다([NCCL 알고리즘 설정](https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html#nccl-algo)). 또한 부동소수점 덧셈은 결합법칙이 엄밀히 성립하지 않으므로, Ring과 Tree처럼 합산 순서가 다르면 마지막 자릿수에 미세한 수치 차이가 생길 수 있습니다.
+
+한편 **NVSwitch**를 갖춘 8-GPU 노드(예: **H200 SXM** 8-GPU 노드의 NVLink 900 GB/s)에서는 한 단계 더 나아간 <strong>NVLS(NVLink SHARP)</strong> 인네트워크 리덕션(in-network reduction)을 활용할 수 있습니다. Ring과 Tree는 모든 덧셈을 GPU가 직접 수행하므로 GPU와 스위치 사이를 여러 차례 왕복해야 하지만, NVLS는 각 GPU가 데이터를 멀티캐스트 경로로 NVSwitch에 보내면 **스위치 내부 연산 유닛이 직접 합산을 수행해 결과를 모든 GPU에 동시에 배포**합니다. 이로써 GPU-스위치 간 데이터 왕복 횟수와 GPU 연산 자원 점유를 줄여, 노드 내 대규모 All-Reduce의 실효 대역폭과 지연 시간을 함께 개선합니다.
 
 지금까지 다중 GPU 통신의 메커니즘과 집합 통신을 모두 정리했습니다. [다음 글](/posts/data-parallelism/)부터는 이 통신 연산들이 실제 LLM 병렬화 전략(**DP, TP, SP, CP, PP, EP**)에서 어떻게 쓰이는지 차례로 살펴봅니다.

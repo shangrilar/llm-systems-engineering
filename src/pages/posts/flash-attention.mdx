@@ -55,8 +55,23 @@ import FlashAttentionSteps from "../../components/FlashAttentionSteps.astro";
 
 [![기본 어텐션은 큰 점수 행렬과 확률 행렬을 HBM에 저장하고 다시 읽습니다. FlashAttention은 온칩에서 점수 타일 계산, 온라인 소프트맥스, Value 가중합 누적을 연결하고 최종 출력을 기록합니다.](/images/flash-attention/04-memory-traffic.png)](/images/flash-attention/04-memory-traffic.png)
 
-그림 4의 표준 Attention은 `N × N` 크기의 점수 행렬 `S`와 확률 행렬 `P`를 HBM에 쓰고 다시 읽습니다. 반면 FlashAttention은 Q 타일과 누적 상태 `(m, ℓ, a)`를 공유 메모리·레지스터 등 온칩 메모리에 유지한 채 K/V 타일을 스트리밍하며 점수 계산·온라인 Softmax·Value 가중합을 즉시 소비하고, 최종 출력 `O`만 HBM에 기록합니다([FlashAttention 논문](https://arxiv.org/abs/2205.14135)). 학습 시 역전파를 위해 행별 정규화 통계(`m`, `ℓ` 또는 `logsumexp`)만 추가로 저장할 뿐, `O(N²)` 크기의 `S`·`P` 행렬을 HBM에 왕복시키지 않습니다.
+그림 4의 표준 Attention은 `N × N` 크기의 점수 행렬 `S`와 확률 행렬 `P`를 HBM에 쓰고 다시 읽습니다. 반면 FlashAttention은 Q 타일과 누적 상태 `(m, ℓ, a)`를 공유 메모리·레지스터 등 온칩 메모리에 유지한 채 K/V 타일을 스트리밍하며 점수 계산·온라인 Softmax·Value 가중합을 즉시 소비하고, 최종 출력 `O`만 HBM에 기록합니다([FlashAttention 논문](https://arxiv.org/abs/2205.14135)).
+
+시퀀스 길이를 `N`, 헤드 차원을 `d`, 온칩 SRAM 크기를 `M`이라 할 때, 두 방식의 HBM I/O 복잡도는 다음과 같이 비교됩니다.
+
+<math display="block" aria-label="표준 Attention의 HBM I/O 복잡도는 Theta(N 제곱 더하기 N d)"><mrow><mtext>표준 Attention HBM I/O</mtext><mo>=</mo><mi>Θ</mi><mrow><mo>(</mo><msup><mi>N</mi><mn>2</mn></msup><mo>+</mo><mi>N</mi><mi>d</mi><mo>)</mo></mrow></mrow></math>
+
+<math display="block" aria-label="FlashAttention의 HBM I/O 복잡도는 Theta(N 제곱 d 제곱 나누기 M)"><mrow><mtext>FlashAttention HBM I/O</mtext><mo>=</mo><mi>Θ</mi><mrow><mo>(</mo><mfrac><mrow><msup><mi>N</mi><mn>2</mn></msup><msup><mi>d</mi><mn>2</mn></msup></mrow><mi>M</mi></mfrac><mo>)</mo></mrow></mrow></math>
+
+표준 Attention은 `S`와 `P`를 HBM에 왕복시키므로 `N²` 항이 그대로 트래픽을 지배합니다. 반면 FlashAttention은 온칩 SRAM 크기 `M`에 맞춰 타일을 키울수록 K/V 스트리밍 횟수가 줄어들며, 일반적인 LLM 설정(`d = 64` 또는 `128`, `M`은 수십~수백 KiB)에서는 `d² ≪ M`이 성립해 HBM 이동량을 표준 Attention 대비 수 배에서 수십 배까지 줄입니다.
 
 지금까지 다룬 GPU 최적화 기법이 여기서 하나로 결합됩니다. **타일링**으로 Q·K·V 입력을 온칩에서 재사용하고, <strong>커널 퓨전(연산 결합)</strong>으로 두 행렬 곱과 Softmax 사이의 HBM 왕복을 제거하며, **온라인 누적**이 행 전체 의존성을 가진 Softmax를 타일 단위로 쪼갤 수 있게 연결합니다.
 
-FlashAttention은 표준 Attention과 동일한 `O(N²)` 연산량을 유지하면서도 근사 없이 `O(N²)` 중간 행렬의 HBM 이동을 제거하는 IO-aware 알고리즘입니다(부동소수점 덧셈 순서 차이에 따른 미세한 수치 차이만 존재합니다). 역전파의 재계산(recomputation)과 세대별 워프 배치·파이프라이닝은 이 순전파 구조 위에 확장됩니다.
+### Causal Mask 블록 스킵과 학습 역전파의 재계산
+
+실제 LLM 추론과 학습에서는 순전파 타일링 위에 두 가지 핵심 최적화가 함께 결합됩니다.
+
+- <strong>Causal Mask 블록 스킵(block skip)</strong>: 자기회귀(autoregressive) LLM에서는 각 쿼리가 자신보다 뒤에 있는 미래 토큰을 참조하지 못하도록 상삼각 영역에 `−∞` 마스크를 적용합니다. 타일 순회 시 타일 전체가 대각선 위쪽(미래 토큰 영역)에 놓인 블록은 모든 Attention 가중치가 0이 되므로, 점수 계산(`QKᵀ`)·Softmax·Value 곱셈 자체를 **통째로 건너뜁니다**. 대각선 블록에만 마스크를 적용하고 하삼각 블록은 마스크 없이 계산해 전체 연산량과 K/V 읽기량을 약 절반으로 줄입니다.
+- <strong>학습 역전파의 재계산(recomputation)</strong>: 표준 Attention 학습에서는 역전파 때 `dQ`, `dK`, `dV`를 구하려고 순전파에서 만든 `N × N` 크기의 `S`, `P` 행렬을 HBM에 보관해야 하므로 활성화 메모리가 `O(N²)`으로 불어납니다. FlashAttention은 순전파 때 큰 `S`, `P` 행렬을 저장하지 않고, 쿼리 행마다 스칼라 하나인 정규화 통계 <math aria-label="L_i = m_i + log l_i"><mrow><msub><mi>L</mi><mi>i</mi></msub><mo>=</mo><msub><mi>m</mi><mi>i</mi></msub><mo>+</mo><mi>log</mi><msub><mi>ℓ</mi><mi>i</mi></msub></mrow></math>만 HBM에 기록해 추가 저장 공간을 `O(N)`으로 유지합니다. 역전파에서는 HBM에서 `Q`, `K`, `V`, `O`, `dO`와 행별 통계 `L`만 타일 단위로 읽어 온칩에서 점수·확률 타일을 다시 계산한 뒤 기울기를 누적합니다. 부동소수점 연산은 소폭 늘어나지만 `O(N²)` HBM 왕복을 없애 메모리 사용량과 실제 학습 시간을 함께 절감합니다.
+
+FlashAttention은 표준 Attention과 동일한 `O(N²)` 연산량을 유지하면서도 근사 없이 `O(N²)` 중간 행렬의 HBM 이동을 제거하는 IO-aware 알고리즘입니다(부동소수점 덧셈 순서 차이에 따른 미세한 수치 차이만 존재합니다). 세대별 워프 배치와 비동기 파이프라이닝(FlashAttention-3 등)은 이 순전파·역전파 구조 위에 확장됩니다.

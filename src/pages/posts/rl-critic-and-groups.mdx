@@ -16,7 +16,9 @@ LLM RL에서 비교 기준을 만드는 방법은 크게 두 축으로 나뉩니
 
 가장 먼저 생각할 수 있는 비교 기준은 실제 생성한 다른 응답의 결과입니다. <strong>GRPO(Group Relative Policy Optimization)</strong>는 같은 질문에 여러 응답을 생성하고 그 보상들을 비교합니다. 여기서는 응답 마지막의 평가만 사용하는 기본 outcome-only 구성을 기준으로 합니다. [DeepSeekMath §4.1](https://arxiv.org/html/2402.03300v3#S4.SS1)
 
-한 질문에서 응답 네 개를 생성했고, 보상이 `[1, 1, 0, 0]`이라고 해보겠습니다. 이 네 응답이 하나의 그룹입니다. 평균은 0.5이고, 모집단 표준편차로 계산하면 0.5입니다. 각 보상에서 평균을 뺀 뒤 표준편차로 나눕니다. 평균을 빼면 기준보다 좋은지 나쁜지가 드러나고, 표준편차로 나누면 그 차이를 그룹 점수의 퍼짐을 단위로 표현할 수 있습니다.
+한 질문에서 응답 네 개를 생성했고, 보상이 `[1, 1, 0, 0]`이라고 해보겠습니다. 이 네 응답이 하나의 그룹입니다. 평균은 0.5이고, 모집단 표준편차로 계산하면 0.5입니다. 각 보상에서 평균을 뺀 뒤 표준편차로 나눕니다. 평균을 빼면 기준보다 좋은지 나쁜지가 드러나고, 표준편차로 나누면 그 차이를 그룹 점수의 퍼짐을 단위로 표현할 수 있습니다. 수치 안정을 위해 분모에 작은 상수 ε를 더한 GRPO의 그룹 정규화 어드밴티지 식은 다음과 같습니다.
+
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block" aria-label="i번째 응답의 어드밴티지 A hat i는 보상 r i에서 그룹 보상 평균을 뺀 뒤 그룹 보상 표준편차 더하기 epsilon으로 나눈 값입니다."><mrow><msub><mover><mi>A</mi><mo>^</mo></mover><mi>i</mi></msub><mo>=</mo><mfrac><mrow><msub><mi>r</mi><mi>i</mi></msub><mo>−</mo><mi mathvariant="normal">mean</mi><mo>(</mo><mo>&#123;</mo><msub><mi>r</mi><mi>j</mi></msub><mo>&#125;</mo><mo>)</mo></mrow><mrow><mi mathvariant="normal">std</mi><mo>(</mo><mo>&#123;</mo><msub><mi>r</mi><mi>j</mi></msub><mo>&#125;</mo><mo>)</mo><mo>+</mo><mi>ϵ</mi></mrow></mfrac></mrow></math>
 
 <RLFigure id="rl-03/02-group-relative-advantage" alt="같은 질문에서 생성한 네 응답의 보상은 1, 1, 0, 0이다. 평균 0.5와 모집단 표준편차 0.5로 정규화해 +1, +1, -1, -1을 구한다. 각 응답의 생성 토큰에는 그 응답의 공통 어드밴티지를 사용한다." />
 
@@ -27,6 +29,17 @@ LLM RL에서 비교 기준을 만드는 방법은 크게 두 축으로 나뉩니
 다른 질문에서 나온 응답들은 이 그룹 평균에 섞지 않습니다. 쉬운 문제와 어려운 문제의 절대 점수를 곧바로 비교하는 대신 같은 질문 안에서 상대적으로 나은 응답을 구분하기 위해서입니다. 표준편차 계산이나 정규화 규약은 구현에 따라 달라질 수 있습니다.
 
 네 응답이 모두 성공하거나 모두 실패했다면 보상에서 평균을 뺀 값이 모두 0이고 표준편차도 0입니다. 분모에 작은 ε를 넣는 수치 처리를 하면 이 상대 보상 신호는 0이 되며, 일부 구현은 이런 그룹을 학습 대상에서 제외합니다. 다만 별도로 결합된 KL 규제나 교사 증류 신호가 있다면 해당 항의 기울기는 그대로 남습니다.
+
+### GRPO의 실전 확장: DAPO와 GSPO
+
+대규모 추론 모델 학습에서는 기본 GRPO의 한계를 보완한 변형들이 널리 쓰입니다.
+
+- <strong>DAPO(Decoupled Clip and Dynamic Sampling Policy Optimization)</strong>는 두 가지 병목을 직접 겨냥합니다. 첫째, <strong>Clip-Higher</strong>는 PPO의 대칭 클리핑 구간 `[1 − ε, 1 + ε]`을 비대칭 구간 `[1 − ε_low, 1 + ε_high]`로 분리해 상한 ε_high를 넓힙니다. 기존 대칭 구간에서는 낮은 확률의 탐색 토큰이 조금만 확률이 올라도 상한에 걸려 기울기가 끊기면서 엔트로피가 빠르게 떨어지는데, 상한을 완화하면 탐색 여지를 유지할 수 있습니다. 둘째, <strong>Dynamic Sampling</strong>은 보상 분산이 0인 그룹(전부 정답이거나 전부 오답인 질문)을 배치에서 제외하고, 유효한 상대 보상 차이가 있는 그룹이 정해진 수만큼 모일 때까지 샘플링을 이어가 기울기 소실을 줄입니다.
+- <strong>GSPO(Group Sequence Policy Optimization)</strong>는 중요도 비율의 단위를 토큰에서 시퀀스로 바꿉니다. GRPO는 시퀀스 단위의 어드밴티지를 구해 토큰별 확률비와 곱하지만, 긴 응답이나 토큰마다 활성 전문가가 달라지는 <strong>MoE(Mixture-of-Experts)</strong> 모델에서는 개별 토큰 확률비의 분산이 크게 튀어 학습이 불안정해질 수 있습니다. GSPO는 응답 길이로 정규화한 시퀀스 단위 중요도 비율을 정의해 클리핑과 업데이트를 시퀀스 수준으로 일치시킵니다.
+
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block" aria-label="GSPO의 시퀀스 단위 중요도 비율 s i theta는 생성 당시 정책 대비 현재 정책의 시퀀스 확률비에 응답 길이의 역수 제곱을 취한 기하평균입니다."><mrow><msub><mi>s</mi><mi>i</mi></msub><mo>(</mo><mi>θ</mi><mo>)</mo><mo>=</mo><msup><mrow><mo>(</mo><mfrac><mrow><msub><mi>π</mi><mi>θ</mi></msub><mo>(</mo><msub><mi>o</mi><mi>i</mi></msub><mo>|</mo><mi>q</mi><mo>)</mo></mrow><mrow><msub><mi>π</mi><mi mathvariant="normal">old</mi></msub><mo>(</mo><msub><mi>o</mi><mi>i</mi></msub><mo>|</mo><mi>q</mi><mo>)</mo></mrow></mfrac><mo>)</mo></mrow><mfrac><mn>1</mn><mrow><mo>|</mo><msub><mi>o</mi><mi>i</mi></msub><mo>|</mo></mrow></mfrac></msup></mrow></math>
+
+토큰별 확률비의 기하평균에 해당하는 이 비율을 사용하면, 시퀀스 단위 보상 구조와 중요도 보정 단위가 어긋나지 않아 MoE와 긴 추론 응답에서도 안정적으로 수렴합니다.
 
 ## Critic은 미래의 결과를 예측한다
 
@@ -56,16 +69,18 @@ Critic 자체도 학습해야 합니다. 이 예에서는 나중에 관측한 re
 
 따라서 “PPO의 어드밴티지는 critic이 결정한다”라는 말은 조금 줄여 쓴 표현입니다. critic은 비교에 필요한 예측을 제공합니다. 실제 보상과 그 예측을 어드밴티지 계산식에 함께 넣어야 A가 나옵니다.
 
+실제 PPO 구현에서는 끝까지 관측한 return만 쓰는 대신, 한 단계의 예상 오차인 <strong>TD(Temporal Difference) 오차</strong> δₜ를 누적해 어드밴티지를 추정하는 <strong>GAE(Generalized Advantage Estimation)</strong>를 널리 사용합니다. [GAE 논문](https://arxiv.org/abs/1506.02438)
+
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block" aria-label="시점 t의 TD 오차 delta t는 보상 r t 더하기 할인 계수 gamma 곱하기 다음 상태 가치 V s t 플러스 1 빼기 현재 상태 가치 V s t입니다."><mrow><msub><mi>δ</mi><mi>t</mi></msub><mo>=</mo><msub><mi>r</mi><mi>t</mi></msub><mo>+</mo><mi>γ</mi><mi>V</mi><mo>(</mo><msub><mi>s</mi><mrow><mi>t</mi><mo>+</mo><mn>1</mn></mrow></msub><mo>)</mo><mo>−</mo><mi>V</mi><mo>(</mo><msub><mi>s</mi><mi>t</mi></msub><mo>)</mo></mrow></math>
+
+<math xmlns="http://www.w3.org/1998/Math/MathML" display="block" aria-label="GAE 어드밴티지 A hat t GAE는 l이 0부터 T 빼기 t 빼기 1까지 gamma lambda의 l제곱 곱하기 delta t 플러스 l을 합한 값입니다."><mrow><msubsup><mover><mi>A</mi><mo>^</mo></mover><mi>t</mi><mi mathvariant="normal">GAE</mi></msubsup><mo>=</mo><munderover><mo>∑</mo><mrow><mi>l</mi><mo>=</mo><mn>0</mn></mrow><mrow><mi>T</mi><mo>−</mo><mi>t</mi><mo>−</mo><mn>1</mn></mrow></munderover><msup><mrow><mo>(</mo><mi>γ</mi><mi>λ</mi><mo>)</mo></mrow><mi>l</mi></msup><msub><mi>δ</mi><mrow><mi>t</mi><mo>+</mo><mi>l</mi></mrow></msub></mrow></math>
+
+여기서 γ는 미래 보상의 할인 계수이고, λ는 뒤쪽 시점의 TD 오차를 얼마나 멀리까지 합산할지 조절하는 가중 계수입니다. λ = 0이면 바로 다음 시점의 예측 오차 δₜ만 써서 분산은 작지만 critic 오차에 따른 편향이 커지고, γ = λ = 1이면 끝까지 관측한 return에서 V(sₜ)를 뺀 값과 일치해 편향은 줄지만 분산이 커집니다.
+
 <details>
-<summary>더 알아보기: 한 단계의 예상 변화에서 GAE로</summary>
+<summary>더 알아보기: 예시 응답으로 GAE 계산 따라가기</summary>
 
-매 시점에서 끝까지 관측한 return만 사용하는 대신, 바로 다음 시점의 예측을 이용할 수도 있습니다. 현재의 예측과 **방금 받은 보상 + 다음 상태에서 남아 있다고 예상하는 보상**을 비교합니다. 이 차이를 **TD(Temporal Difference) 오차**라고 부르며, δ(델타)라는 기호로 씁니다. A가 정책 손실에 사용할 어드밴티지라면, δ는 그 A를 계산하는 데 사용하는 한 단계의 예상 오차입니다.
-
-```text
-TD 오차 δₜ = 방금 받은 보상 + γ × 다음 상태의 V − 현재 상태의 V
-```
-
-γ는 미래 보상을 얼마나 반영할지 정하는 할인 계수입니다. 앞의 예처럼 γ = 1로 두면 다음의 세 계산을 얻습니다.
+앞의 예(P에서 0.2, P + u에서 0.6, P + u + b에서 0.4, 마지막 보상 1)에서 γ = 1로 두면 시점별 TD 오차는 다음과 같습니다.
 
 ```text
 δ₁ = 0 + 0.6 − 0.2 = +0.4
@@ -75,12 +90,7 @@ TD 오차 δₜ = 방금 받은 보상 + γ × 다음 상태의 V − 현재 상
 
 마지막의 0은 응답이 실제로 종료되어 앞으로 받을 보상이 없다는 뜻입니다. 반면 길이 제한이나 실행 중단으로 시퀀스가 잘린 경우(truncation)에는 남은 미래 가치를 0으로 두지 않고 다음 상태의 V로 부트스트래핑합니다.
 
-PPO에서 널리 사용하는 <strong>GAE(Generalized Advantage Estimation)</strong>는 이런 TD 오차들을 뒤쪽 시점까지 모아 어드밴티지를 추정합니다. 현재 오차는 그대로 쓰고, 더 먼 오차에는 γλ, 그다음에는 (γλ)²처럼 가중치를 줍니다. λ는 얼마나 먼 시점의 오차까지 반영할지 조절하는 값입니다. [GAE 논문](https://arxiv.org/abs/1506.02438)
-
-여기서 γ와 λ를 모두 1로 두면 단순히 뒤쪽 오차를 더할 수 있습니다. A₃는 0.6, A₂는 −0.2 + 0.6 = 0.4, A₁은 0.4 − 0.2 + 0.6 = 0.8입니다. 앞서 최종 return에서 각 V를 뺀 결과와 같습니다. b 선택 직후의 TD 오차는 −0.2이지만, 이후의 오차 +0.6까지 반영한 A₂는 +0.4입니다. 한 단계 뒤의 예상으로 비교하는 것과, 이후 결과까지 반영하는 것의 차이입니다. λ = 0으로 두면 뒤의 TD 오차를 더하지 않고 현재 δ 자체를 A의 추정값으로 사용합니다.
-
-이 일치는 끝까지 관측한 응답에서 γ = λ = 1로 둔 특수 조건에서 성립합니다. 일반적인 GAE에서는 γ와 λ를 1 미만으로 조정해 추정의 편향과 분산 사이를 절충하며, 이에 따라 학습 중 critic의 예측 품질이 어드밴티지 정확도에 직접 영향을 미칩니다.
-
+여기에 λ = 1까지 두면 뒤쪽 오차를 그대로 더해 A₃ = 0.6, A₂ = −0.2 + 0.6 = 0.4, A₁ = 0.4 − 0.2 + 0.6 = 0.8을 얻습니다. 앞서 최종 return에서 각 V를 뺀 결과와 같습니다. b 선택 직후의 TD 오차는 −0.2이지만, 이후의 오차 +0.6까지 반영한 A₂는 +0.4입니다. 한 단계 뒤의 예상으로 비교하는 것과 이후 결과까지 반영하는 것의 차이이며, 일반적인 GAE에서는 γ와 λ를 1 미만으로 조정해 추정의 편향과 분산 사이를 절충합니다.
 
 </details>
 

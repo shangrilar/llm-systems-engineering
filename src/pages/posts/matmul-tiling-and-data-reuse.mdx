@@ -57,7 +57,15 @@ FP32 4,096 × 4,096 행렬 하나는 64 MiB를 차지해 HBM에는 들어가지�
 - **큰 타일**: 입력 재사용률이 높아져 전역 메모리 접근이 줄어들지만, 블록당 공유 메모리와 스레드당 레지스터 점유가 커져 같은 SM에 상주할 수 있는 블록·워프 수가 줄어듭니다. 이는 워프 스케줄러가 메모리 지연을 숨길 여지를 좁힐 수 있습니다.
 - **작은 타일**: SM당 상주 블록 수는 늘어나지만, 블록별 재사용 범위가 좁아져 여러 블록이 같은 입력을 중복해서 읽는 양이 증가합니다.
 
-결국 최적의 타일 크기는 행렬 모양, SM 자원 한도, 실측 성능을 함께 보고 결정합니다. [CUTLASS의 타일 크기와 자원 사용 설명](https://docs.nvidia.com/cutlass/latest/media/docs/cpp/efficient_gemm.html)
+타일 크기에 따른 HBM 트래픽 감소 효과는 식으로 정량화할 수 있습니다. `M × K` 행렬 A와 `K × N` 행렬 B를 곱할 때, 블록 하나가 `B_M × B_N` 출력 타일을 맡고 K 축을 `B_K` 단위로 순회하면 전체 출력 타일 수는 `(M / B_M) × (N / B_N)`개이고 각 타일은 K 축 `K / B_K` 단계마다 A에서 `B_M × B_K`, B에서 `B_K × B_N` 원소를 읽습니다. 모든 블록의 HBM 읽기량을 합치면 `B_K`가 약분되며 다음과 같이 정리됩니다.
+
+<math display="block" aria-label="HBM 읽기 원소 수는 M N K 곱하기 (1 나누기 B_M 더하기 1 나누기 B_N)"><mrow><mtext>HBM 읽기 원소 수</mtext><mo>≈</mo><mi>M</mi><mi>N</mi><mi>K</mi><mrow><mo>(</mo><mfrac><mn>1</mn><msub><mi>B</mi><mi>M</mi></msub></mfrac><mo>+</mo><mfrac><mn>1</mn><msub><mi>B</mi><mi>N</mi></msub></mfrac><mo>)</mo></mrow></mrow></math>
+
+행렬 곱의 총 부동소수점 연산량은 `2MNK`이므로, HBM에서 읽은 원소 하나당 수행하는 연산량(산술 강도)은 타일 크기에 따라 다음 비율로 커집니다.
+
+<math display="block" aria-label="원소당 산술 강도는 2 B_M B_N 나누기 (B_M 더하기 B_N)"><mrow><mfrac><mtext>총 연산량</mtext><mtext>HBM 읽기 원소 수</mtext></mfrac><mo>≈</mo><mfrac><mrow><mn>2</mn><mi>M</mi><mi>N</mi><mi>K</mi></mrow><mrow><mi>M</mi><mi>N</mi><mi>K</mi><mrow><mo>(</mo><mfrac><mn>1</mn><msub><mi>B</mi><mi>M</mi></msub></mfrac><mo>+</mo><mfrac><mn>1</mn><msub><mi>B</mi><mi>N</mi></msub></mfrac><mo>)</mo></mrow></mrow></mfrac><mo>=</mo><mfrac><mrow><mn>2</mn><msub><mi>B</mi><mi>M</mi></msub><msub><mi>B</mi><mi>N</mi></msub></mrow><mrow><msub><mi>B</mi><mi>M</mi></msub><mo>+</mo><msub><mi>B</mi><mi>N</mi></msub></mrow></mfrac></mrow></math>
+
+즉 `B_M`과 `B_N`이 클수록 산술 강도가 `B_M B_N / (B_M + B_N)`에 비례해 증가하며, 정사각형 타일(`B_M = B_N = B`)이라면 타일 변 길이를 두 배 키울 때 HBM 읽기량이 절반으로 줄어듭니다. 반대로 `B_K`는 HBM 총 읽기량 자체보다는 공유 메모리 점유량과 파이프라인 단계 수에 영향을 줍니다. 결국 최적의 타일 크기는 행렬 모양, SM 자원 한도, 실측 성능을 함께 보고 결정합니다. [CUTLASS의 타일 크기와 자원 사용 설명](https://docs.nvidia.com/cutlass/latest/media/docs/cpp/efficient_gemm.html)
 
 ## 데이터 이동과 계산의 동시 진행
 
@@ -69,4 +77,12 @@ FP32 4,096 × 4,096 행렬 하나는 64 MiB를 차지해 HBM에는 들어가지�
 
 파이프라이닝에서도 계산 시작 전 입력 완료 확인과, 사용 중인 버퍼 덮어쓰기 방지를 위한 동기화는 필수입니다. 두 방식의 총 계산량과 총 데이터 이동량은 같지만, 전송과 계산을 시간축에서 겹쳐 유휴 구간을 줄입니다. 다만 버퍼를 늘리면 공유 메모리 사용량도 배로 늘어나므로, 앞선 타일 크기 트레이드오프와 함께 설계해야 하며, 전송 시간이 계산 시간보다 길면 대기 구간이 일부 남을 수 있습니다.
 
-행렬 곱 최적화는 계층적 타일링(공유 메모리·레지스터 재사용)으로 데이터 이동량을 줄이고, 파이프라이닝으로 남은 전송 지연을 계산과 겹치는 구조로 요약됩니다. 이제 Attention으로 넘어가, 입력을 블록 단위로 나누어 처리할 때 softmax의 행 전체 합산이 어떤 제약을 만드는지 살펴봅니다.
+## 현대 GPU GEMM 커널의 3대 핵심 제약과 진화
+
+실제 고성능 GEMM 커널(cuBLAS, CUTLASS 등)은 타일링과 파이프라이닝 위에서 하드웨어 메모리·연산 구조의 제약을 정밀하게 다룹니다. 특히 다음 세 가지 메커니즘이 실측 처리량을 크게 좌우합니다.
+
+1. <strong>전역 메모리 Coalescing(병합 접근)</strong>: HBM 접근은 워프(32개 스레드) 단위로 메모리 트랜잭션(예: 32·128바이트 섹터)에 묶여 처리됩니다. 워프 안의 연속된 스레드(0~31번)가 메모리의 연속된 주소를 읽도록 타일 적재 인덱스를 배치하면 여러 스레드의 요청이 최소 개수의 트랜잭션으로 병합되어 HBM 대역폭을 온전히 활용할 수 있습니다. 반면 스레드들이 큰 보폭(stride)으로 흩어진 주소를 읽으면 같은 양의 데이터를 가져오는 데에도 트랜잭션 수가 급증해 유효 대역폭이 크게 떨어집니다.
+2. <strong>Shared Memory Bank Conflict(뱅크 충돌)와 Swizzling(스위즐링)</strong>: 공유 메모리는 32개의 독립된 뱅크(각 4바이트 폭)로 나뉘어 한 사이클에 32개 요청을 병렬 처리합니다. 하지만 워프 내 여러 스레드가 서로 다른 주소를 읽더라도 주소가 같은 뱅크에 매핑되면(예: 32의 배수 간격으로 열 방향을 읽을 때) 요청이 직렬화되는 <strong>뱅크 충돌(bank conflict)</strong>이 발생합니다. 이를 해소하기 위해 행렬 타일을 공유 메모리에 저장할 때 행 인덱스 비트를 열 주소에 XOR해 물리적 뱅크 배치를 의도적으로 어긋나게 만드는 <strong>Swizzling(스위즐링)</strong>을 적용하면, 행 방향 적재와 열 방향 읽기 모두에서 요청을 32개 뱅크로 고르게 분산할 수 있습니다.
+3. <strong>Tensor Core(WGMMA) · TMA · Warp Specialization(워프 전문화)</strong>: Hopper(H100·H200) 세대 이후 GEMM 커널은 스레드별 스칼라 곱셈 대신 4개 워프(128개 스레드)를 묶은 워프 그룹 단위로 비동기 행렬 곱을 실행하는 <strong>WGMMA(Warpgroup Matrix Multiply-Accumulate)</strong> 명령으로 Tensor Core를 구동합니다. 동시에 HBM에서 공유 메모리로의 다차원 타일 복사는 스레드가 직접 주소를 계산하지 않고 전용 하드웨어 엔진인 <strong>TMA(Tensor Memory Accelerator)</strong>에 비동기로 위임합니다. 이에 맞춰 한 블록 안의 워프 그룹 역할을 분리하는 <strong>Warp Specialization(워프 전문화)</strong>이 표준 설계로 자리 잡았습니다. Producer 워프 그룹은 TMA로 다음 타일을 미리 적재하는 일만 전담하고, Consumer 워프 그룹은 WGMMA 연산에만 집중해 레지스터 압력을 낮추면서 데이터 이동과 행렬 곱을 깊은 파이프라인으로 겹칩니다.
+
+행렬 곱 최적화는 계층적 타일링(공유 메모리·레지스터 재사용)으로 데이터 이동량을 줄이고, 파이프라이닝과 하드웨어 특화 메커니즘(Coalescing·Swizzling·TMA·WGMMA)으로 남은 전송 지연을 계산과 겹치는 구조로 요약됩니다. 이제 Attention으로 넘어가, 입력을 블록 단위로 나누어 처리할 때 softmax의 행 전체 합산이 어떤 제약을 만드는지 살펴봅니다.
